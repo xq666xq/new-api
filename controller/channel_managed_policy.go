@@ -206,9 +206,8 @@ func applyBanForPair(pair managedModelPair, setting *operation_setting.ManagedPo
 	}
 
 	// A single-model managed channel mirrors its only model's ban state at the
-	// channel level. Multi-model channels stay model-scoped: their channel status
-	// does not influence this pair's confirmation state and is never changed by a
-	// model flip.
+	// channel level. Multi-model channels stay model-scoped: banning one model
+	// never takes the whole channel down.
 	channel, channelErr := model.GetChannelById(pair.channelID, false)
 	if channelErr != nil || channel == nil {
 		common.SysError(fmt.Sprintf("managed policy: channel lookup failed channel=%d model=%s: %v", pair.channelID, pair.model, channelErr))
@@ -216,6 +215,16 @@ func applyBanForPair(pair managedModelPair, setting *operation_setting.ManagedPo
 	}
 	channelDisabled := channel.Status != common.ChannelStatusEnabled
 	singleModelChannel := isSingleModelChannel(channel)
+
+	// channelStatusManaged decides whether this pair's health may move the channel
+	// status. A single-model channel always mirrors its only model. A multi-model
+	// channel is model-scoped, with one exception: the legacy channel-level
+	// auto-disable takes the whole channel down over a single model's forwarding
+	// error, and nothing else lifts it again — re-enabling an ability row cannot
+	// make a disabled channel routable. The system made that call, so the policy
+	// engine owns undoing it once a model probes healthy again. A manual disable is
+	// administrator intent and is never overridden.
+	channelStatusManaged := singleModelChannel || channel.Status == common.ChannelStatusAutoDisabled
 
 	// Idempotency + confirmation spacing. The engine runs once per ~15s sweep but
 	// a pair may not have a fresh probe every sweep, so guard against counting the
@@ -233,7 +242,7 @@ func applyBanForPair(pair managedModelPair, setting *operation_setting.ManagedPo
 	// failure matches banned. Agreement resets the confirmation counter; only
 	// sustained disagreement drives a flip.
 	stableIsActive := state.BanState != model.ManagedBanStateBanned
-	if singleModelChannel {
+	if channelStatusManaged {
 		stableIsActive = !channelDisabled && stableIsActive
 	}
 	agrees := latest.Success == stableIsActive
@@ -301,9 +310,13 @@ func applyBanForPair(pair managedModelPair, setting *operation_setting.ManagedPo
 		common.SysError(fmt.Sprintf("managed policy: enable ability failed channel=%d model=%s: %v", pair.channelID, pair.model, err))
 		return nil
 	}
-	// Only a single-model channel mirrors recovery at channel level. Multi-model
-	// channels retain their existing channel status regardless of this model flip.
-	if singleModelChannel && channelDisabled {
+	// Lift the channel-level disable when this pair owns the channel status: a
+	// single-model channel mirrors its only model, and an auto-disabled multi-model
+	// channel is a system decision the engine may now undo since the model probes
+	// healthy. ReplayManagedAbilities immediately re-applies every other model's
+	// ban and speed tier, so re-enabling the channel cannot resurrect a model the
+	// policy still considers banned. A manually disabled channel is left alone.
+	if channelStatusManaged && channelDisabled {
 		if !model.UpdateChannelStatus(pair.channelID, "", common.ChannelStatusEnabled, "") {
 			common.SysError(fmt.Sprintf("managed policy: recover single-model channel failed channel=%d model=%s", pair.channelID, pair.model))
 		} else if err := model.ReplayManagedAbilities(nil, pair.channelID); err != nil {

@@ -189,7 +189,7 @@ func TryDeferChannelDisableToProbe(channelId int, modelName string, err *types.N
 	}
 
 	if BumpChannelModelErrorProbe(channelId, modelName) {
-		if _, err := model.AdvanceManagedErrorProbeDue(channelId); err != nil {
+		if _, err := model.AdvanceManagedErrorProbeDue(channelId, modelName); err != nil {
 			common.SysError(fmt.Sprintf("error-triggered probe: advance probe for channel %d failed: %v", channelId, err))
 		} else {
 			common.SysLog(fmt.Sprintf("error-triggered probe: channel %d model %s reached error threshold, queued managed probe", channelId, modelName))

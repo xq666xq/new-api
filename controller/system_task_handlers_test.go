@@ -170,6 +170,30 @@ func TestExecuteChannelMonitorProbeBatchProbesEveryJobDespiteFailure(t *testing.
 	assert.Equal(t, "model-c", results[2].ModelName)
 }
 
+// TestChannelMonitorModelsForSweepScopesErrorProbeToFailingModel is the reported
+// production behaviour: one model's forwarding errors queued a one-shot probe and
+// the sweep then probed every model on the channel. Hosting decides per (channel,
+// model), so the sweep must cover only the model whose errors asked for it — in
+// both monitor modes, since the erroring model is still active and banned-only
+// selection would otherwise skip it entirely.
+func TestChannelMonitorModelsForSweepScopesErrorProbeToFailingModel(t *testing.T) {
+	db := newBanStageTestDB(t)
+	config := model.ChannelMonitorConfig{ChannelId: 71, Enabled: true, Managed: true, NextCheckAt: 1_800_000_000}
+	require.NoError(t, config.SetMonitoredModels([]string{"healthy-a", "failing", "healthy-b"}))
+	require.NoError(t, db.Create(&config).Error)
+
+	_, err := model.AdvanceManagedErrorProbeDue(config.ChannelId, "failing")
+	require.NoError(t, err)
+	pending, err := model.GetPendingManagedErrorProbeConfigs()
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+
+	assert.Equal(t, []string{"failing"}, channelMonitorModelsForSweep(pending[0], nil, nil))
+
+	pending[0].MonitorMode = model.ChannelMonitorModeBannedOnly
+	assert.Equal(t, []string{"failing"}, channelMonitorModelsForSweep(pending[0], nil, nil))
+}
+
 func TestChannelMonitorModelsForSweepHonorsBannedOnlyMode(t *testing.T) {
 	config := &model.ChannelMonitorConfig{MonitorMode: model.ChannelMonitorModeBannedOnly}
 	require.NoError(t, config.SetMonitoredModels([]string{"active", "banned", "confirming"}))
@@ -179,12 +203,50 @@ func TestChannelMonitorModelsForSweepHonorsBannedOnlyMode(t *testing.T) {
 		"confirming": {BanState: model.ManagedBanStateActive, ConfirmCount: 1},
 	}
 
-	assert.Equal(t, []string{"banned", "confirming"}, channelMonitorModelsForSweep(config, states))
+	assert.Equal(t, []string{"banned", "confirming"}, channelMonitorModelsForSweep(config, states, nil))
 
 	config.MonitorMode = model.ChannelMonitorModeDefault
-	assert.Equal(t, []string{"active", "banned", "confirming"}, channelMonitorModelsForSweep(config, states))
+	assert.Equal(t, []string{"active", "banned", "confirming"}, channelMonitorModelsForSweep(config, states, nil))
 
 	config.MonitorMode = model.ChannelMonitorModeBannedOnly
 	config.NextCheckAt = -1
-	assert.Equal(t, []string{"active", "banned", "confirming"}, channelMonitorModelsForSweep(config, states))
+	assert.Equal(t, []string{"active", "banned", "confirming"}, channelMonitorModelsForSweep(config, states, nil))
+}
+
+// TestChannelMonitorModelsForSweepProbesRoutingDisabledModels covers the case a
+// disabled channel actually hits in production: its ability rows are all off, but
+// nothing ever wrote a managed state row, because those are only created once a
+// probe result exists. Selecting purely on managed state deadlocks — no probe, so
+// no row, so no probe — and the channel can never recover.
+func TestChannelMonitorModelsForSweepProbesRoutingDisabledModels(t *testing.T) {
+	config := &model.ChannelMonitorConfig{MonitorMode: model.ChannelMonitorModeBannedOnly}
+	require.NoError(t, config.SetMonitoredModels([]string{"routable", "disabled", "unserved"}))
+
+	// No managed state at all, exactly like a channel disabled before its first
+	// probe. "unserved" has no ability row either, so it is absent from the map.
+	disabled := map[string]bool{"disabled": true}
+
+	assert.Equal(t, []string{"disabled"}, channelMonitorModelsForSweep(config, nil, disabled))
+}
+
+// TestChannelMonitorModelsForSweepUnionsBanStateAndRoutingState pins that neither
+// signal masks the other: a policy-banned model is still probed while its ability
+// rows remain enabled, and each model is selected at most once when both signals
+// agree.
+func TestChannelMonitorModelsForSweepUnionsBanStateAndRoutingState(t *testing.T) {
+	config := &model.ChannelMonitorConfig{MonitorMode: model.ChannelMonitorModeBannedOnly}
+	require.NoError(t, config.SetMonitoredModels([]string{"both", "managed-only", "routing-only", "healthy"}))
+	states := map[string]*model.ChannelManagedState{
+		"both":         {BanState: model.ManagedBanStateBanned},
+		"managed-only": {BanState: model.ManagedBanStateBanned},
+		"routing-only": {BanState: model.ManagedBanStateActive},
+		"healthy":      {BanState: model.ManagedBanStateActive},
+	}
+	disabled := map[string]bool{"both": true, "routing-only": true}
+
+	assert.Equal(
+		t,
+		[]string{"both", "managed-only", "routing-only"},
+		channelMonitorModelsForSweep(config, states, disabled),
+	)
 }

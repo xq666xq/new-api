@@ -57,7 +57,7 @@ func TestChannelMonitorHandlerSchedulesManagedErrorProbeWhenMonitoringDisabled(t
 
 	config := model.ChannelMonitorConfig{ChannelId: 41, Enabled: false, Managed: true}
 	require.NoError(t, db.Create(&config).Error)
-	affected, err := model.AdvanceManagedErrorProbeDue(config.ChannelId)
+	affected, err := model.AdvanceManagedErrorProbeDue(config.ChannelId, "gpt-managed")
 	require.NoError(t, err)
 	require.Equal(t, int64(1), affected)
 

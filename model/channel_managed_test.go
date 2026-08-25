@@ -269,6 +269,93 @@ func TestApplyManualChannelManagedOverridesSynchronizesModels(t *testing.T) {
 	assert.True(t, untouchedState.PriorityManaged)
 }
 
+// TestApplyManualChannelManagedOverridesSeedsMissingStates covers a channel that
+// has never been probed: the policy engine has written no managed state, so the
+// plain UPDATE matches nothing. Banned-only probing selects models from these
+// rows, so leaving them absent makes the manual ban invisible to the scheduler.
+func TestApplyManualChannelManagedOverridesSeedsMissingStates(t *testing.T) {
+	db := newManagedTestDB(t)
+	// model-a spans two groups: one ability row per (channel, model, group), so the
+	// pair must still be seeded exactly once.
+	require.NoError(t, db.Create(&[]Ability{
+		{Group: "default", Model: "model-a", ChannelId: 31, Enabled: true, Priority: ptrInt64(0)},
+		{Group: "vip", Model: "model-a", ChannelId: 31, Enabled: true, Priority: ptrInt64(0)},
+		{Group: "default", Model: "model-b", ChannelId: 31, Enabled: true, Priority: ptrInt64(0)},
+	}).Error)
+
+	disabled := false
+	require.NoError(t, ApplyManualChannelManagedOverrides([]int{31}, &disabled, nil))
+
+	var states []ChannelManagedState
+	require.NoError(t, db.Where("channel_id = ?", 31).Order("model_name").Find(&states).Error)
+	require.Len(t, states, 2)
+	assert.Equal(t, "model-a", states[0].ModelName)
+	assert.Equal(t, "model-b", states[1].ModelName)
+	for _, state := range states {
+		assert.Equal(t, ManagedBanStateBanned, state.BanState)
+		assert.Positive(t, state.LastBanAt)
+		assert.Positive(t, state.LastConfirmProbeAt)
+		assert.False(t, state.PriorityManaged)
+	}
+
+	// Re-enabling flips the seeded rows rather than duplicating them.
+	enabled := true
+	require.NoError(t, ApplyManualChannelManagedOverrides([]int{31}, &enabled, nil))
+	require.NoError(t, db.Where("channel_id = ?", 31).Find(&states).Error)
+	require.Len(t, states, 2)
+	for _, state := range states {
+		assert.Equal(t, ManagedBanStateActive, state.BanState)
+		assert.Positive(t, state.LastRecoverAt)
+	}
+}
+
+// TestApplyManualChannelManagedOverridesPriorityOnlySeedsNothing pins that a
+// priority change alone creates no rows: with no prior row there is no speed-tier
+// decision to release, so a seeded row would only add noise to the overlay.
+func TestApplyManualChannelManagedOverridesPriorityOnlySeedsNothing(t *testing.T) {
+	db := newManagedTestDB(t)
+	require.NoError(t, db.Create(&[]Ability{
+		{Group: "default", Model: "model-a", ChannelId: 32, Enabled: true, Priority: ptrInt64(0)},
+	}).Error)
+
+	priority := int64(4)
+	require.NoError(t, ApplyManualChannelManagedOverrides([]int{32}, nil, &priority))
+
+	var count int64
+	require.NoError(t, db.Model(&ChannelManagedState{}).Where("channel_id = ?", 32).Count(&count).Error)
+	assert.Zero(t, count)
+
+	var ability Ability
+	require.NoError(t, db.Where("channel_id = ?", 32).First(&ability).Error)
+	require.NotNil(t, ability.Priority)
+	assert.Equal(t, priority, *ability.Priority)
+}
+
+// TestGetDisabledAbilityModels verifies the routing-state signal banned-only
+// probing depends on: a pair counts as disabled only when every ability row for it
+// is off, and a model with no ability row is omitted because no probe outcome
+// could re-enable a row that does not exist.
+func TestGetDisabledAbilityModels(t *testing.T) {
+	db := newManagedTestDB(t)
+	require.NoError(t, db.Create(&[]Ability{
+		{Group: "default", Model: "all-off", ChannelId: 41, Enabled: false, Priority: ptrInt64(0)},
+		{Group: "vip", Model: "all-off", ChannelId: 41, Enabled: false, Priority: ptrInt64(0)},
+		{Group: "default", Model: "partly-on", ChannelId: 41, Enabled: false, Priority: ptrInt64(0)},
+		{Group: "vip", Model: "partly-on", ChannelId: 41, Enabled: true, Priority: ptrInt64(0)},
+		{Group: "default", Model: "on", ChannelId: 41, Enabled: true, Priority: ptrInt64(0)},
+		// Another channel's disabled row must not leak into the result.
+		{Group: "default", Model: "other-channel", ChannelId: 42, Enabled: false, Priority: ptrInt64(0)},
+	}).Error)
+
+	disabled, err := GetDisabledAbilityModels(41, []string{"all-off", "partly-on", "on", "no-row", "other-channel"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"all-off": true}, disabled)
+
+	empty, err := GetDisabledAbilityModels(41, nil)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+}
+
 func TestIsChannelManagedDoesNotDependOnProbeEnabled(t *testing.T) {
 	db := newManagedTestDB(t)
 	require.NoError(t, db.Create(&[]ChannelMonitorConfig{

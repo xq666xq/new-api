@@ -185,6 +185,11 @@ type channelModelAbilityStatus struct {
 // an enabled flag, so the pair is reported enabled when any row is enabled and
 // takes the highest priority seen. Pairs with no ability row are simply absent
 // from the map (caller treats them as disabled with zero priority).
+func channelModelAbilityKey(channelId int, modelName string) string {
+	// A NUL byte cannot occur in a model name, so the pair never collides.
+	return fmt.Sprintf("%d\x00%s", channelId, modelName)
+}
+
 func getChannelModelAbilityStatuses(channelIds []int, modelNames []string) (map[string]channelModelAbilityStatus, error) {
 	statuses := make(map[string]channelModelAbilityStatus)
 	if len(channelIds) == 0 || len(modelNames) == 0 {
@@ -198,7 +203,7 @@ func getChannelModelAbilityStatuses(channelIds []int, modelNames []string) (map[
 		return nil, err
 	}
 	for _, ability := range abilities {
-		key := fmt.Sprintf("%d\x00%s", ability.ChannelId, ability.Model)
+		key := channelModelAbilityKey(ability.ChannelId, ability.Model)
 		priority := int64(0)
 		if ability.Priority != nil {
 			priority = *ability.Priority
@@ -215,6 +220,35 @@ func getChannelModelAbilityStatuses(channelIds []int, modelNames []string) (map[
 		statuses[key] = existing
 	}
 	return statuses, nil
+}
+
+// GetDisabledAbilityModels reports which of the given models are currently not
+// routable on this channel, because every ability row for the pair is disabled.
+// Models with no ability row at all are omitted: the channel no longer serves
+// them, and no probe outcome could restore them, since there is no row to
+// re-enable.
+//
+// Banned-only probing needs this. Disabling a channel (manually or through the
+// legacy auto-ban) switches every ability row off without ever writing a managed
+// state row, so selecting probe targets from the managed state alone leaves those
+// models unprobed forever — and therefore unable to recover.
+func GetDisabledAbilityModels(channelId int, modelNames []string) (map[string]bool, error) {
+	disabled := make(map[string]bool)
+	if channelId <= 0 || len(modelNames) == 0 {
+		return disabled, nil
+	}
+	statuses, err := getChannelModelAbilityStatuses([]int{channelId}, modelNames)
+	if err != nil {
+		return nil, err
+	}
+	for _, modelName := range modelNames {
+		status, ok := statuses[channelModelAbilityKey(channelId, modelName)]
+		if !ok || status.Enabled {
+			continue
+		}
+		disabled[modelName] = true
+	}
+	return disabled, nil
 }
 
 const (
@@ -484,7 +518,7 @@ func GetChannelStatusRows(rangeKey string, now time.Time) ([]ChannelStatusRow, e
 		if probeCount[i] > 0 {
 			rows[i].AvgResponseMs = int(totalLatency[i] / int64(probeCount[i]))
 		}
-		if status, ok := abilityStatuses[fmt.Sprintf("%d\x00%s", rows[i].ChannelId, rows[i].Model)]; ok {
+		if status, ok := abilityStatuses[channelModelAbilityKey(rows[i].ChannelId, rows[i].Model)]; ok {
 			rows[i].ModelEnabled = status.Enabled
 			rows[i].ModelPriority = status.Priority
 		}
@@ -654,6 +688,51 @@ func (c *ChannelMonitorConfig) HasPendingManagedErrorProbe() bool {
 	return c != nil && c.NextCheckAt == managedErrorProbePendingAt
 }
 
+// GetErrorProbeModels returns the models a queued error probe is scoped to. An
+// empty result means the probe is not scoped and covers every monitored model.
+func (c *ChannelMonitorConfig) GetErrorProbeModels() []string {
+	if c == nil || len(c.ErrorProbeModels) == 0 {
+		return []string{}
+	}
+	var models []string
+	if err := common.Unmarshal(c.ErrorProbeModels, &models); err != nil {
+		return []string{}
+	}
+	return models
+}
+
+// ErrorProbeModelsForSweep narrows the monitored models down to the ones a
+// queued error probe asked for, preserving the configured order and dropping
+// entries the config no longer monitors. It returns every monitored model when
+// no probe is queued or the queue is unscoped, so a caller can always use the
+// result directly as the sweep's model list.
+func (c *ChannelMonitorConfig) ErrorProbeModelsForSweep() []string {
+	monitored := c.GetMonitoredModels()
+	if !c.HasPendingManagedErrorProbe() {
+		return monitored
+	}
+	queued := c.GetErrorProbeModels()
+	if len(queued) == 0 {
+		return monitored
+	}
+	queuedSet := make(map[string]struct{}, len(queued))
+	for _, modelName := range queued {
+		queuedSet[modelName] = struct{}{}
+	}
+	selected := make([]string, 0, len(queued))
+	for _, modelName := range monitored {
+		if _, ok := queuedSet[modelName]; ok {
+			selected = append(selected, modelName)
+		}
+	}
+	// A queue naming only models the config has since stopped monitoring would
+	// otherwise probe nothing and never clear; fall back to the full set.
+	if len(selected) == 0 {
+		return monitored
+	}
+	return selected
+}
+
 func InsertChannelMonitorResult(result *ChannelMonitorResult) error {
 	if result.CheckedAt == 0 {
 		result.CheckedAt = common.GetTimestamp()
@@ -684,13 +763,17 @@ func DeleteOldChannelMonitorResults(before int64) error {
 // UpdateChannelMonitorSchedule 在一轮探测结束后同时写回 last_checked_at 与
 // next_check_at（下一次到期时间已叠加抖动）。写 next_check_at 保证该渠道在下个
 // 周期到达前不会被 GetDueChannelMonitorConfigs 反复选中。
+//
+// 同时清空 error_probe_models：一次性错误探测的模型范围只对刚刚结束的这一轮有效，
+// 下一个周期应恢复成该渠道完整的监控模型集合。
 func UpdateChannelMonitorSchedule(channelId int, checkedAt int64, nextCheckAt int64) error {
 	return DB.Model(&ChannelMonitorConfig{}).
 		Where("channel_id = ?", channelId).
 		Updates(map[string]interface{}{
-			"last_checked_at": checkedAt,
-			"next_check_at":   nextCheckAt,
-			"updated_time":    checkedAt,
+			"last_checked_at":    checkedAt,
+			"next_check_at":      nextCheckAt,
+			"error_probe_models": nil,
+			"updated_time":       checkedAt,
 		}).Error
 }
 
@@ -714,14 +797,84 @@ func AdvanceChannelMonitorConfigDue(channelId int) (int64, error) {
 // periodic monitoring. The negative sentinel distinguishes this one-shot work
 // from a normal due time, so a disabled config does not start probing on a
 // cadence after the requested sweep completes.
-func AdvanceManagedErrorProbeDue(channelId int) (int64, error) {
-	result := DB.Model(&ChannelMonitorConfig{}).
-		Where("channel_id = ? AND managed = ?", channelId, true).
-		Updates(map[string]interface{}{
+//
+// modelName scopes the queued probe to the model whose error streak triggered it.
+// The hosting policy is per (channel, model), so probing the channel's other
+// models would spend upstream quota on models nobody reported a problem with and
+// would feed their unrelated results into their own ban confirmation counters.
+// An empty modelName queues every monitored model (used when the caller cannot
+// attribute the error to one model).
+//
+// Merging into an already-queued scope needs a read before the write, so the whole
+// thing runs in one transaction with the row locked: two models erroring
+// concurrently on the same channel must both end up queued.
+func AdvanceManagedErrorProbeDue(channelId int, modelName string) (int64, error) {
+	modelName = strings.TrimSpace(modelName)
+	var affected int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var config ChannelMonitorConfig
+		err := lockForUpdate(tx).
+			Where("channel_id = ? AND managed = ?", channelId, true).
+			First(&config).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+
+		updates := map[string]interface{}{
 			"next_check_at": managedErrorProbePendingAt,
 			"updated_time":  common.GetTimestamp(),
-		})
-	return result.RowsAffected, result.Error
+		}
+		// The scope only means anything while a probe is actually queued, so a
+		// leftover scope from an earlier one-shot never widens this request.
+		scope := []string{}
+		if config.HasPendingManagedErrorProbe() {
+			scope = config.GetErrorProbeModels()
+		}
+		switch {
+		case modelName == "":
+			// Channel-wide request: an empty scope means "probe everything".
+			updates["error_probe_models"] = nil
+		case config.HasPendingManagedErrorProbe() && len(scope) == 0:
+			// A channel-wide probe is already queued and already covers this model.
+			affected = 1
+			return nil
+		default:
+			merged, changed := appendUniqueString(scope, modelName)
+			if !changed && config.HasPendingManagedErrorProbe() {
+				affected = 1
+				return nil
+			}
+			encoded, marshalErr := common.Marshal(merged)
+			if marshalErr != nil {
+				return marshalErr
+			}
+			updates["error_probe_models"] = JSONValue(encoded)
+		}
+
+		if err := tx.Model(&ChannelMonitorConfig{}).Where("id = ?", config.Id).Updates(updates).Error; err != nil {
+			return err
+		}
+		// The row was found and written, so the request is queued. MySQL reports 0
+		// changed rows when a repeat request lands within the same second, which
+		// would otherwise read as "no such managed channel".
+		affected = 1
+		return nil
+	})
+	return affected, err
+}
+
+// appendUniqueString adds value to list when absent, reporting whether the list
+// grew. Callers use the flag to skip a redundant write.
+func appendUniqueString(list []string, value string) ([]string, bool) {
+	for _, existing := range list {
+		if existing == value {
+			return list, false
+		}
+	}
+	return append(list, value), true
 }
 
 const (
@@ -755,6 +908,14 @@ type ChannelMonitorConfig struct {
 	IntervalSeconds int       `json:"interval_seconds" gorm:"default:600"`
 	JitterSeconds   int       `json:"jitter_seconds" gorm:"default:0"`
 	MonitoredModels JSONValue `json:"monitored_models" gorm:"type:json"`
+	// ErrorProbeModels narrows a queued error-triggered probe to the models whose
+	// forwarding actually failed. An error streak on one model must not drag the
+	// channel's healthy models through an upstream round trip, so the sweep probes
+	// only these names while the pending sentinel is set. Empty means "no
+	// restriction", which keeps a manually queued or legacy pending probe covering
+	// every monitored model. Server-owned bookkeeping: it is never accepted from or
+	// returned to the console.
+	ErrorProbeModels JSONValue `json:"-" gorm:"type:json"`
 	// TemplateId is the stable reference used by the channel dialog. TemplateName
 	// remains for compatibility with the channel-monitor console and old rows.
 	TemplateId    int       `json:"template_id" gorm:"index"`

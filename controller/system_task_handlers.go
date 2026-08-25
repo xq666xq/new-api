@@ -294,22 +294,41 @@ func nextChannelMonitorCheckAt(
 // channelMonitorModelsForSweep selects the monitored models that should be
 // probed in this scheduler cycle. Banned-only mode keeps recovery checks and an
 // in-progress ban confirmation moving, while active stable models stay idle.
-// An explicit error-triggered one-shot remains a full check so the managed
-// policy can decide whether an active model should be banned.
+//
+// An error-triggered one-shot stays a full policy check for the models it names,
+// so the policy can decide whether an *active* model should be banned. It is
+// scoped to those models: hosting decides per (channel, model), so one model's
+// error streak must not pull the channel's healthy models through an upstream
+// round trip, nor feed their results into their own confirmation counters.
+//
+// disabledModels carries the routing state (see model.GetDisabledAbilityModels).
+// It is required because "banned" has two independent representations: the policy
+// engine's managed state, and the ability rows that actually gate routing.
+// Channel-level disable only writes the latter, so keying off managed state alone
+// would never probe — and never recover — a channel disabled before its first
+// probe.
 func channelMonitorModelsForSweep(
 	config *model.ChannelMonitorConfig,
 	states map[string]*model.ChannelManagedState,
+	disabledModels map[string]bool,
 ) []string {
 	if config == nil {
 		return []string{}
 	}
+	if config.HasPendingManagedErrorProbe() {
+		return config.ErrorProbeModelsForSweep()
+	}
 	models := config.GetMonitoredModels()
-	if config.MonitorMode != model.ChannelMonitorModeBannedOnly || config.HasPendingManagedErrorProbe() {
+	if config.MonitorMode != model.ChannelMonitorModeBannedOnly {
 		return models
 	}
 
 	selected := make([]string, 0, len(models))
 	for _, modelName := range models {
+		if disabledModels[modelName] {
+			selected = append(selected, modelName)
+			continue
+		}
 		state := states[modelName]
 		if state == nil {
 			continue
@@ -370,13 +389,18 @@ func runChannelMonitorTask(ctx context.Context) (channelMonitorTaskResult, error
 			return summary, err
 		}
 		var managedStates map[string]*model.ChannelManagedState
+		var disabledModels map[string]bool
 		if config.MonitorMode == model.ChannelMonitorModeBannedOnly && !config.HasPendingManagedErrorProbe() {
 			managedStates, err = model.GetChannelManagedStatesByChannel(config.ChannelId)
 			if err != nil {
 				return summary, err
 			}
+			disabledModels, err = model.GetDisabledAbilityModels(config.ChannelId, config.GetMonitoredModels())
+			if err != nil {
+				return summary, err
+			}
 		}
-		models := channelMonitorModelsForSweep(config, managedStates)
+		models := channelMonitorModelsForSweep(config, managedStates, disabledModels)
 		if len(models) == 0 {
 			// 没有勾选任何模型：稍后仍会推进 next_check_at，避免该配置
 			// 永远到期、每趟被反复选中。

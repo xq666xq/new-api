@@ -135,6 +135,54 @@ func TestApplyBanForPairDoesNotRecoverMultiModelChannel(t *testing.T) {
 	assert.False(t, abilityB.Enabled)
 }
 
+// TestApplyBanForPairRecoversAutoDisabledMultiModelChannel covers the recovery
+// deadlock hosting had on multi-model channels. The legacy channel-level
+// auto-disable takes a whole channel down over one model's forwarding error and
+// writes no managed state, so every model reads as active while none is routable;
+// a successful probe then "agreed" with that active state and nothing ever lifted
+// the channel. Re-enabling the ability row alone cannot help either — a disabled
+// channel routes nothing — so a confirmed healthy probe must clear the channel
+// status too, while the channel's still-banned models stay disabled.
+func TestApplyBanForPairRecoversAutoDisabledMultiModelChannel(t *testing.T) {
+	db := newBanStageTestDB(t)
+
+	const channelID = 46
+	require.NoError(t, db.Create(&model.Channel{
+		Id: channelID, Name: "hosted-multi-auto", Status: common.ChannelStatusAutoDisabled,
+		Models: "model-a,model-b",
+	}).Error)
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Group: "default", Model: "model-a", ChannelId: channelID, Enabled: false, Priority: ptrInt64(0)},
+		{Group: "default", Model: "model-b", ChannelId: channelID, Enabled: false, Priority: ptrInt64(0)},
+	}).Error)
+	// model-a has no managed state at all, exactly like a channel the legacy
+	// auto-ban took down before hosting made any per-model decision. model-b is
+	// separately banned by the policy and must stay that way.
+	require.NoError(t, model.UpsertChannelManagedState(&model.ChannelManagedState{
+		ChannelId: channelID, ModelName: "model-b", BanState: model.ManagedBanStateBanned,
+	}))
+	require.NoError(t, db.Create(&model.ChannelMonitorResult{
+		ChannelId: channelID, ModelName: "model-a", Success: true, CheckedAt: 1000,
+	}).Error)
+
+	setting := &operation_setting.ManagedPolicySetting{BanEnabled: true, ConfirmCount: 1}
+	pair := managedModelPair{channelID: channelID, channelNm: "hosted-multi-auto", model: "model-a"}
+
+	event := applyBanForPair(pair, setting)
+	require.NotNil(t, event)
+	assert.Equal(t, "recovered", event.action)
+
+	var channel model.Channel
+	require.NoError(t, db.First(&channel, channelID).Error)
+	assert.Equal(t, common.ChannelStatusEnabled, channel.Status, "an auto-disabled channel is the policy's to lift")
+
+	var abilityA, abilityB model.Ability
+	require.NoError(t, db.Where("channel_id = ? AND model = ?", channelID, "model-a").First(&abilityA).Error)
+	require.NoError(t, db.Where("channel_id = ? AND model = ?", channelID, "model-b").First(&abilityB).Error)
+	assert.True(t, abilityA.Enabled, "the healthy model becomes routable again")
+	assert.False(t, abilityB.Enabled, "re-enabling the channel must not resurrect a banned model")
+}
+
 func TestApplyBanForPairSyncsSingleModelChannelStatus(t *testing.T) {
 	db := newBanStageTestDB(t)
 

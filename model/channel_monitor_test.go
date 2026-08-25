@@ -223,7 +223,7 @@ func TestManagedErrorProbePendingIgnoresPeriodicMonitoringSwitch(t *testing.T) {
 	unmanaged := ChannelMonitorConfig{ChannelId: 12, Enabled: false, Managed: false}
 	require.NoError(t, db.Create(&unmanaged).Error)
 
-	affected, err := AdvanceManagedErrorProbeDue(managed.ChannelId)
+	affected, err := AdvanceManagedErrorProbeDue(managed.ChannelId, "gpt-managed")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), affected)
 	assert.True(t, HasPendingManagedErrorProbeConfigs())
@@ -242,9 +242,78 @@ func TestManagedErrorProbePendingIgnoresPeriodicMonitoringSwitch(t *testing.T) {
 	require.NoError(t, UpdateChannelMonitorSchedule(managed.ChannelId, now, now+60))
 	assert.False(t, HasPendingManagedErrorProbeConfigs())
 
-	affected, err = AdvanceManagedErrorProbeDue(unmanaged.ChannelId)
+	affected, err = AdvanceManagedErrorProbeDue(unmanaged.ChannelId, "gpt-managed")
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), affected)
+}
+
+// TestAdvanceManagedErrorProbeDueScopesQueueToFailingModel pins the contract the
+// hosting policy depends on: an error streak belongs to one (channel, model) pair,
+// so the queued one-shot probe names only that model. Queueing it channel-wide
+// made a single model's fault re-probe every model the channel monitors, spending
+// upstream quota on healthy models and feeding their results into their own ban
+// confirmation counters.
+func TestAdvanceManagedErrorProbeDueScopesQueueToFailingModel(t *testing.T) {
+	db := newChannelMonitorTestDB(t)
+	config := ChannelMonitorConfig{ChannelId: 61, Enabled: true, Managed: true, NextCheckAt: 1_800_000_000}
+	require.NoError(t, config.SetMonitoredModels([]string{"model-a", "model-b", "model-c"}))
+	require.NoError(t, db.Create(&config).Error)
+
+	affected, err := AdvanceManagedErrorProbeDue(config.ChannelId, "model-b")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), affected)
+
+	pending, err := GetPendingManagedErrorProbeConfigs()
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.Equal(t, []string{"model-b"}, pending[0].GetErrorProbeModels())
+	assert.Equal(t, []string{"model-b"}, pending[0].ErrorProbeModelsForSweep())
+
+	// A second model erroring before the sweep runs joins the same one-shot, and
+	// re-reporting a model already queued must not duplicate it.
+	_, err = AdvanceManagedErrorProbeDue(config.ChannelId, "model-c")
+	require.NoError(t, err)
+	_, err = AdvanceManagedErrorProbeDue(config.ChannelId, "model-b")
+	require.NoError(t, err)
+
+	pending, err = GetPendingManagedErrorProbeConfigs()
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.Equal(t, []string{"model-b", "model-c"}, pending[0].GetErrorProbeModels())
+
+	// Finishing the sweep releases the scope, so the next periodic cycle covers
+	// every monitored model again instead of staying stuck on the failing ones.
+	require.NoError(t, UpdateChannelMonitorSchedule(config.ChannelId, 1_800_000_100, 1_800_000_700))
+	reread, err := GetChannelMonitorConfig(config.ChannelId)
+	require.NoError(t, err)
+	require.NotNil(t, reread)
+	assert.False(t, reread.HasPendingManagedErrorProbe())
+	assert.Empty(t, reread.GetErrorProbeModels())
+	assert.Equal(t, []string{"model-a", "model-b", "model-c"}, reread.ErrorProbeModelsForSweep())
+}
+
+// TestErrorProbeModelsForSweepFallsBackToFullSet covers the cases where a queued
+// probe must not end up probing nothing: a channel-wide request that recorded no
+// scope (including rows queued by an older build), and a scope naming only models
+// the config has since stopped monitoring. It also pins that a scope left behind
+// by a finished one-shot cannot narrow a later periodic cycle.
+func TestErrorProbeModelsForSweepFallsBackToFullSet(t *testing.T) {
+	monitored := []string{"model-a", "model-b"}
+
+	unscoped := &ChannelMonitorConfig{NextCheckAt: managedErrorProbePendingAt}
+	require.NoError(t, unscoped.SetMonitoredModels(monitored))
+	assert.Equal(t, monitored, unscoped.ErrorProbeModelsForSweep())
+
+	stale := &ChannelMonitorConfig{
+		NextCheckAt:      managedErrorProbePendingAt,
+		ErrorProbeModels: JSONValue(`["retired-model"]`),
+	}
+	require.NoError(t, stale.SetMonitoredModels(monitored))
+	assert.Equal(t, monitored, stale.ErrorProbeModelsForSweep())
+
+	idle := &ChannelMonitorConfig{NextCheckAt: 1_800_000_000, ErrorProbeModels: JSONValue(`["model-a"]`)}
+	require.NoError(t, idle.SetMonitoredModels(monitored))
+	assert.Equal(t, monitored, idle.ErrorProbeModelsForSweep())
 }
 
 // TestChannelMonitorNextProbeAt verifies the scheduling contract: the next probe

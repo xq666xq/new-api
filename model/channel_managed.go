@@ -225,10 +225,84 @@ func ApplyManualChannelManagedOverrides(channelIds []int, enabled *bool, priorit
 			Updates(abilityUpdates).Error; err != nil {
 			return err
 		}
-		return tx.Model(&ChannelManagedState{}).
+		if err := tx.Model(&ChannelManagedState{}).
 			Where("channel_id IN ?", uniqueIds).
-			Updates(managedUpdates).Error
+			Updates(managedUpdates).Error; err != nil {
+			return err
+		}
+		return seedManualManagedStates(tx, uniqueIds, enabled, priority, now)
 	})
+}
+
+// seedManualManagedStates records a manual enable/disable for the (channel, model)
+// pairs that have no managed state row yet. The UPDATE in
+// ApplyManualChannelManagedOverrides can only touch rows the policy engine already
+// created, and it creates them only after a probe result exists — so a channel
+// disabled before its first probe keeps an empty managed state. That matters
+// beyond bookkeeping: banned-only probing and ReplayManagedAbilities both read
+// these rows, so a missing row makes the manual ban invisible to them.
+//
+// A priority-only change seeds nothing: with no prior row there is no speed-tier
+// decision to release, and a fresh row would carry no information.
+func seedManualManagedStates(tx *gorm.DB, channelIds []int, enabled *bool, priority *int64, now int64) error {
+	if enabled == nil {
+		return nil
+	}
+
+	var pairs []Ability
+	if err := tx.Model(&Ability{}).
+		Select("channel_id", "model").
+		Where("channel_id IN ?", channelIds).
+		Find(&pairs).Error; err != nil {
+		return err
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	var existing []ChannelManagedState
+	if err := tx.Model(&ChannelManagedState{}).
+		Select("channel_id", "model_name").
+		Where("channel_id IN ?", channelIds).
+		Find(&existing).Error; err != nil {
+		return err
+	}
+
+	// One ability row exists per (channel, model, group), so the same pair repeats
+	// across groups and must only be seeded once.
+	seen := make(map[string]struct{}, len(existing)+len(pairs))
+	for _, state := range existing {
+		seen[managedOverlayKey(state.ChannelId, state.ModelName)] = struct{}{}
+	}
+	missing := make([]ChannelManagedState, 0, len(pairs))
+	for _, pair := range pairs {
+		key := managedOverlayKey(pair.ChannelId, pair.Model)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		state := ChannelManagedState{
+			ChannelId:          pair.ChannelId,
+			ModelName:          pair.Model,
+			BanState:           ManagedBanStateActive,
+			LastConfirmProbeAt: now,
+			UpdatedTime:        now,
+		}
+		if *enabled {
+			state.LastRecoverAt = now
+		} else {
+			state.BanState = ManagedBanStateBanned
+			state.LastBanAt = now
+		}
+		if priority != nil {
+			state.OriginalPriority = *priority
+			state.ManagedPriority = *priority
+		}
+		missing = append(missing, state)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return tx.Create(&missing).Error
 }
 
 // DeleteChannelManagedStatesByChannel is an explicit maintenance operation.
