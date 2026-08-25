@@ -112,6 +112,7 @@ import {
   useSecureVerification,
 } from '@/features/auth/secure-verification'
 import { channelStatusQueryKeys } from '@/features/channel-status/query-keys'
+import { ProxyPoolSelect } from '@/features/proxy-pool/components/proxy-pool-select'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
 import {
@@ -285,6 +286,7 @@ const SENSITIVE_FORM_FIELDS = [
   'force_format',
   'thinking_to_content',
   'proxy',
+  'proxy_id',
   'http_protocol',
   'http2_connection_shards',
   'pass_through_body_enabled',
@@ -337,6 +339,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.priority ||
     values.weight ||
     values.proxy?.trim() ||
+    (values.proxy_id != null && values.proxy_id > 0) ||
     values.system_prompt?.trim() ||
     values.force_format ||
     values.thinking_to_content ||
@@ -751,6 +754,7 @@ export function ChannelMutateDrawer({
     'disable_task_polling_sleep'
   )
   const currentProxy = form.watch('proxy')
+  const currentProxyId = form.watch('proxy_id')
   const currentHttpProtocol = form.watch('http_protocol')
   const currentHttp2ConnectionShards = form.watch('http2_connection_shards')
   const currentSystemPrompt = form.watch('system_prompt')
@@ -1021,6 +1025,7 @@ export function ChannelMutateDrawer({
     currentPassThroughBodyEnabled ||
     currentDisableTaskPollingSleep ||
     currentProxy?.trim() ||
+    (currentProxyId != null && currentProxyId > 0) ||
     currentSystemPrompt?.trim() ||
     currentSystemPromptOverride ||
     (currentHttpProtocol && currentHttpProtocol !== 'auto') ||
@@ -1470,6 +1475,9 @@ export function ChannelMutateDrawer({
       advanced_custom: form.getValues('advanced_custom'),
       header_override: form.getValues('header_override'),
       proxy: form.getValues('proxy'),
+      // Sent instead of the literal address when a pool proxy is selected, so
+      // the browser never has to hold the pooled proxy's credentials.
+      proxy_id: form.getValues('proxy_id') || 0,
     })
     if (response.success && response.data) {
       return response.data
@@ -4176,27 +4184,62 @@ export function ChannelMutateDrawer({
 
                             <FormField
                               control={form.control}
-                              name='proxy'
+                              name='proxy_id'
                               render={({ field }) => (
                                 <FormItem>
-                                  <FormLabel>{t('Proxy Address')}</FormLabel>
+                                  <FormLabel>{t('Proxy')}</FormLabel>
                                   <FormControl>
-                                    <Input
-                                      placeholder={t(
-                                        'socks5://user:pass@host:port'
-                                      )}
-                                      {...field}
+                                    <ProxyPoolSelect
+                                      value={field.value || 0}
+                                      onValueChange={(proxyId) => {
+                                        field.onChange(proxyId)
+                                        // A pool reference and a literal
+                                        // address are mutually exclusive; drop
+                                        // the literal so a stale value cannot
+                                        // resurface later.
+                                        if (proxyId > 0) {
+                                          form.setValue('proxy', '', {
+                                            shouldValidate: true,
+                                          })
+                                        }
+                                      }}
                                     />
                                   </FormControl>
                                   <FormDescription>
                                     {t(
-                                      'Network proxy for this channel (supports HTTP, HTTPS, SOCKS5, and SOCKS5H)'
+                                      'Select a proxy from the proxy pool, or enter an address manually below'
                                     )}
                                   </FormDescription>
                                   <FormMessage />
                                 </FormItem>
                               )}
                             />
+
+                            {!(form.watch('proxy_id') || 0) && (
+                              <FormField
+                                control={form.control}
+                                name='proxy'
+                                render={({ field }) => (
+                                  <FormItem>
+                                    <FormLabel>{t('Proxy Address')}</FormLabel>
+                                    <FormControl>
+                                      <Input
+                                        placeholder={t(
+                                          'socks5://user:pass@host:port'
+                                        )}
+                                        {...field}
+                                      />
+                                    </FormControl>
+                                    <FormDescription>
+                                      {t(
+                                        'Network proxy for this channel (supports HTTP, HTTPS, SOCKS5, and SOCKS5H)'
+                                      )}
+                                    </FormDescription>
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
+                              />
+                            )}
 
                             <FormField
                               control={form.control}
@@ -4237,9 +4280,7 @@ export function ChannelMutateDrawer({
                                         <SelectValue />
                                       </SelectTrigger>
                                     </FormControl>
-                                    <SelectContent
-                                      alignItemWithTrigger={false}
-                                    >
+                                    <SelectContent alignItemWithTrigger={false}>
                                       <SelectGroup>
                                         <SelectItem value='auto'>
                                           {t('Auto')}

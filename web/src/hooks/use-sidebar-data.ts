@@ -27,6 +27,7 @@ import {
   LayoutDashboard,
   ListTodo,
   MessageSquare,
+  Network,
   Radar,
   Radio,
   ServerCog,
@@ -135,6 +136,11 @@ export function useSidebarData(): SidebarData {
             title: t('Channel Monitoring'),
             url: '/channel-monitor',
             icon: Radar,
+          },
+          {
+            title: t('Proxy Pool'),
+            url: '/proxy-pool',
+            icon: Network,
           },
           {
             title: t('Models'),

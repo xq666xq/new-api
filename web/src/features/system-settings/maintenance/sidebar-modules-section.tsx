@@ -142,6 +142,10 @@ export function SidebarModulesSection({
         title: t('Channel Monitoring'),
         description: t('Scheduled channel probes and hosting policy.'),
       },
+      proxyPool: {
+        title: t('Proxy Pool'),
+        description: t('Reusable outbound proxies referenced by channels.'),
+      },
       models: {
         title: t('Models'),
         description: t('Manage catalog visibility and pricing.'),

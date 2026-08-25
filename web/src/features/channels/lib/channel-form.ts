@@ -256,6 +256,9 @@ export const channelFormSchema = z
       .string()
       .optional()
       .refine(isOptionalProxyURL, ERROR_MESSAGES.INVALID_PROXY),
+    // 0 means "no pool reference"; a positive id overrides the literal proxy
+    // above and is resolved server-side from the proxy pool.
+    proxy_id: z.number().int().optional(),
     http_protocol: z.enum(['auto', 'http1']).optional(),
     http2_connection_shards: z.number().int().optional(),
     pass_through_body_enabled: z.boolean().optional(),
@@ -428,6 +431,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   force_format: false,
   thinking_to_content: false,
   proxy: '',
+  proxy_id: 0,
   http_protocol: HTTP_PROTOCOL_AUTO,
   http2_connection_shards: 1,
   pass_through_body_enabled: false,
@@ -487,8 +491,7 @@ export function transformChannelToFormDefaults(
         thinking_to_content: parsed.thinking_to_content || false,
         proxy: parsed.proxy || '',
         http_protocol: protocol,
-        http2_connection_shards:
-          protocol === HTTP_PROTOCOL_HTTP1 ? 1 : shards,
+        http2_connection_shards: protocol === HTTP_PROTOCOL_HTTP1 ? 1 : shards,
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
         system_prompt: parsed.system_prompt || '',
         system_prompt_override: parsed.system_prompt_override || false,
@@ -578,6 +581,9 @@ export function transformChannelToFormDefaults(
     key_mode: 'append', // Default to append mode for editing multi-key channels
     // Channel extra settings
     ...extraSettings,
+    // proxy_id is a real channel column, not part of the setting JSON, so it is
+    // read straight off the channel and must come after ...extraSettings.
+    proxy_id: channel.proxy_id || 0,
     // Type-specific settings
     is_enterprise_account: isEnterpriseAccount,
     vertex_key_type: vertexKeyType,
@@ -605,7 +611,10 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   const settingObj: Record<string, unknown> = {
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
-    proxy: formData.proxy?.trim() || '',
+    // A pool reference wins over the literal address, so never persist both:
+    // leaving a stale literal behind would silently resurface if the reference
+    // is later cleared.
+    proxy: (formData.proxy_id || 0) > 0 ? '' : formData.proxy?.trim() || '',
     pass_through_body_enabled: formData.pass_through_body_enabled || false,
     system_prompt: formData.system_prompt || '',
     system_prompt_override: formData.system_prompt_override || false,
@@ -807,6 +816,10 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     }
   })
 
+  // Always sent, including 0, so the backend can distinguish "no proxy pool
+  // reference" from "field absent".
+  channel.proxy_id = formData.proxy_id || 0
+
   return {
     mode,
     multi_key_mode:
@@ -869,6 +882,8 @@ export function transformFormDataToUpdatePayload(
   payload.status_code_mapping = formData.status_code_mapping || ''
   payload.param_override = formData.param_override || ''
   payload.header_override = formData.header_override || ''
+  // Always sent, including 0, so unbinding a proxy actually clears the column.
+  payload.proxy_id = formData.proxy_id || 0
 
   return payload
 }

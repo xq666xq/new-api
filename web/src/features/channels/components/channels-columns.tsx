@@ -46,6 +46,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useProxyPoolOptions } from '@/features/proxy-pool/hooks/use-proxy-pool-options'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   formatCurrencyFromUSD,
@@ -73,6 +74,7 @@ import {
   handleUpdateChannelBalance,
   createChannelFieldUpdateScheduler,
   isTagAggregateRow,
+  resolveChannelProxyDisplay,
   type TagRow,
 } from '../lib'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
@@ -321,6 +323,62 @@ function TagWeightCell({ channel }: { channel: TagRow }) {
  */
 const MAX_INLINE_BALANCE_CHARS = 8
 const SENSITIVE_MASK = '••••'
+
+/**
+ * Shows which proxy a channel currently egresses through.
+ *
+ * The three-state decision lives in `resolveChannelProxyDisplay` so it can be
+ * tested without a DOM; this component only paints it.
+ */
+function ProxyCell({ channel }: { channel: Channel }) {
+  const { t } = useTranslation()
+  const { sensitiveVisible } = useChannels()
+  const { proxyById } = useProxyPoolOptions()
+
+  const display = resolveChannelProxyDisplay(channel, proxyById)
+
+  if (display.kind === 'none') {
+    return <span className='text-muted-foreground text-xs'>-</span>
+  }
+
+  if (display.kind === 'unresolved') {
+    return (
+      <StatusBadge
+        label={t('Proxy #{{id}}', { id: display.proxyId })}
+        variant='warning'
+        size='sm'
+        copyable={false}
+        className='-ml-1.5'
+      />
+    )
+  }
+
+  const isPooled = display.kind === 'pooled'
+
+  return (
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <StatusBadge
+              label={isPooled ? display.name : t('Not pooled')}
+              autoColor={isPooled ? display.name : undefined}
+              variant={isPooled ? undefined : 'neutral'}
+              size='sm'
+              copyable={false}
+              className='-ml-1.5 cursor-pointer'
+            />
+          }
+        />
+        <TooltipContent side='top'>
+          <p className='font-mono text-sm'>
+            {sensitiveVisible ? display.maskedURL : SENSITIVE_MASK}
+          </p>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
+}
 
 /**
  * Balance cell component with click to update
@@ -1085,6 +1143,16 @@ export function useChannelsColumns(
         meta: { mobileHidden: true },
         cell: ({ row }) => <WeightCell channel={row.original} />,
         size: 90,
+        enableSorting: false,
+      },
+
+      // Proxy column
+      {
+        accessorKey: 'proxy_id',
+        header: t('Proxy'),
+        meta: { mobileHidden: true },
+        cell: ({ row }) => <ProxyCell channel={row.original} />,
+        size: 130,
         enableSorting: false,
       },
 

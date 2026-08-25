@@ -60,6 +60,9 @@ export const channelSchema = z.object({
   other_info: z.string().default(''),
   tag: z.string().nullish(),
   setting: z.string().nullish(),
+  // References an entry in the proxy pool; 0/absent means the literal proxy in
+  // `setting` applies instead.
+  proxy_id: z.number().nullish(),
   param_override: z.string().nullish(),
   header_override: z.string().nullish(),
   remark: z.string().default(''),
@@ -451,6 +454,7 @@ export interface ChannelFormData {
   tag?: string
   remark?: string
   setting?: string
+  proxy_id?: number
   param_override?: string
   header_override?: string
   settings?: string

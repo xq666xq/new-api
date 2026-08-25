@@ -105,6 +105,11 @@ func main() {
 	// endpoint inference can read cached route settings on first request.
 	model.GetPricing()
 
+	// 代理池解析在关闭内存缓存时同样要工作，所以无条件初始化并周期性重载，
+	// 让其他节点上的代理改动传播过来。
+	model.InitProxyPoolCache()
+	go model.SyncProxyPoolCache(common.SyncFrequency)
+
 	// 热更新配置
 	go model.SyncOptions(common.SyncFrequency)
 

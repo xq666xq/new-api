@@ -142,6 +142,22 @@ export const STATIC_I18N_KEYS = [
   'Quota must be a positive number',
   'Successfully created {{count}} redemption codes',
 
+  // Proxy pool (constants-driven labels and messages)
+  'Proxy Pool',
+  'Enabled',
+  'Failed to load proxies',
+  'Failed to create proxy',
+  'Failed to update proxy',
+  'Failed to delete proxy',
+  'Failed to load channels using this proxy',
+  'Tag must not exceed {{max}} characters',
+  'Remark must not exceed {{max}} characters',
+  'Proxy address is required',
+  'Proxy address must be a valid http, https, socks5, or socks5h URL without a path',
+  'Proxy created successfully',
+  'Proxy updated successfully',
+  'Proxy deleted successfully',
+
   // Home page (constants-driven labels)
   'Cost Tracking',
   'Model Access',

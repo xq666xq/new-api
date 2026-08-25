@@ -329,6 +329,17 @@ func SetApiRouter(router *gin.Engine) {
 			prefillGroupRoute.DELETE("/:id", controller.DeletePrefillGroup)
 		}
 
+		proxyPoolRoute := apiRouter.Group("/proxy_pool")
+		proxyPoolRoute.Use(middleware.AdminAuth())
+		{
+			proxyPoolRoute.GET("/", controller.GetAllProxyPools)
+			proxyPoolRoute.GET("/:id", controller.GetProxyPool)
+			proxyPoolRoute.GET("/:id/channels", controller.GetProxyPoolChannels)
+			proxyPoolRoute.POST("/", controller.AddProxyPool)
+			proxyPoolRoute.PUT("/", controller.UpdateProxyPool)
+			proxyPoolRoute.DELETE("/:id", controller.DeleteProxyPool)
+		}
+
 		channelMonitorRoute := apiRouter.Group("/channel_monitor")
 		channelMonitorRoute.Use(middleware.AdminAuth())
 		{

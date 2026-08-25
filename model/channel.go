@@ -47,9 +47,16 @@ type Channel struct {
 	OtherInfo         string  `json:"other_info"`
 	Tag               *string `json:"tag" gorm:"index"`
 	Setting           *string `json:"setting" gorm:"type:text"` // 渠道额外设置
-	ParamOverride     *string `json:"param_override" gorm:"type:text"`
-	HeaderOverride    *string `json:"header_override" gorm:"type:text"`
-	Remark            *string `json:"remark" gorm:"type:varchar(255)" validate:"max=255"`
+	// ProxyId 引用 ProxyPool 中的代理。非空且大于 0 时覆盖 Setting 里的 proxy
+	// 字面值，由 GetResolvedSetting/ResolvedProxy 解析；为 0 表示不使用代理池，
+	// 沿用 Setting.Proxy。
+	//
+	// 用指针类型是为了让解绑生效：Channel.Update 走 GORM Updates(struct)，
+	// 非指针的 0 会被当成零值跳过，代理永远解不掉。
+	ProxyId        *int    `json:"proxy_id" gorm:"index"`
+	ParamOverride  *string `json:"param_override" gorm:"type:text"`
+	HeaderOverride *string `json:"header_override" gorm:"type:text"`
+	Remark         *string `json:"remark" gorm:"type:varchar(255)" validate:"max=255"`
 	// add after v0.8.5
 	ChannelInfo ChannelInfo `json:"channel_info" gorm:"type:json"`
 
@@ -971,6 +978,17 @@ func (channel *Channel) ValidateSettings() error {
 	if _, err := common.ParseProxyURLStrict(channelParams.Proxy); err != nil {
 		return fmt.Errorf("invalid channel proxy: %w", err)
 	}
+	// 引用必须指向真实存在的代理，否则运行时解析不到地址会让渠道静默直连，
+	// 把真实出口 IP 暴露给上游。
+	if proxyId := channel.GetProxyId(); proxyId > 0 {
+		exists, err := ProxyPoolExists(proxyId)
+		if err != nil {
+			return fmt.Errorf("failed to verify channel proxy: %w", err)
+		}
+		if !exists {
+			return fmt.Errorf("referenced proxy does not exist: proxy_id=%d", proxyId)
+		}
+	}
 	if err := channelParams.ValidateHTTPTransport(); err != nil {
 		return err
 	}
@@ -1019,6 +1037,36 @@ func (channel *Channel) SetSetting(setting dto.ChannelSettings) {
 		return
 	}
 	channel.Setting = common.GetPointer[string](string(settingBytes))
+}
+
+// GetProxyId 返回本渠道引用的代理池 ID，未引用时返回 0。
+func (channel *Channel) GetProxyId() int {
+	if channel.ProxyId == nil {
+		return 0
+	}
+	return *channel.ProxyId
+}
+
+// ResolvedProxy 返回本渠道实际生效的代理地址：引用了代理池时取池中地址，否则取
+// Setting 里的字面值。
+//
+// 解析刻意不放进 GetSetting，因为存在 GetSetting -> 改字段 -> SetSetting 的回写
+// 路径（见 controller.setChannelProxy），在那里返回解析后的明文会把代理池引用
+// 静默写死成字面值。
+func (channel *Channel) ResolvedProxy() string {
+	if proxyId := channel.GetProxyId(); proxyId > 0 {
+		return ResolvePoolProxy(proxyId)
+	}
+	return channel.GetSetting().Proxy
+}
+
+// GetResolvedSetting 返回代理已解析的渠道设置，供转发链路使用。
+func (channel *Channel) GetResolvedSetting() dto.ChannelSettings {
+	setting := channel.GetSetting()
+	if proxyId := channel.GetProxyId(); proxyId > 0 {
+		setting.Proxy = ResolvePoolProxy(proxyId)
+	}
+	return setting
 }
 
 func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {

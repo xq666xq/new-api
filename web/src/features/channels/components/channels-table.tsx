@@ -316,6 +316,10 @@ export function ChannelsTable() {
     initialColumnVisibility: {
       models: false,
       tag: false,
+      // Response/last-tested are diagnostic and read better in the test dialog;
+      // the proxy in use is what operators scan the list for.
+      response_time: false,
+      test_time: false,
     },
     columnVisibilityStorageKey: CHANNELS_COLUMN_VISIBILITY_STORAGE_KEY,
     columnSizingStorageKey: isMobile

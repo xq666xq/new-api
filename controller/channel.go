@@ -720,7 +720,7 @@ func DeleteChannel(c *gin.Context) {
 	channelLookupFailed := false
 	if existing, err := model.GetChannelById(id, false); err == nil && existing != nil {
 		channelName = existing.Name
-		channelProxy = existing.GetSetting().Proxy
+		channelProxy = existing.ResolvedProxy()
 	} else {
 		channelLookupFailed = true
 	}
@@ -1015,13 +1015,10 @@ func UpdateChannel(c *gin.Context) {
 		})
 		return
 	}
-	originProxy := originChannel.GetSetting().Proxy
-	proxyChanged := false
-	if _, settingProvided := requestData["setting"]; settingProvided {
-		newProxy, _ := service.NormalizeProxyURL(channel.GetSetting().Proxy)
-		normalizedOriginProxy, originProxyErr := service.NormalizeProxyURL(originProxy)
-		proxyChanged = originProxyErr != nil || normalizedOriginProxy != newProxy
-	}
+	// 生效代理既可能来自 setting 里的字面值，也可能来自 proxy_id 引用的代理池，
+	// 且 proxy_id 未随请求提交时会沿用原值。所以只记录改动前的地址，改动后的地址
+	// 等 Update 把结构体刷成落库结果后再算（见下方 proxyChanged 判定）。
+	originProxy := originChannel.ResolvedProxy()
 
 	// Always copy the original ChannelInfo so that fields like IsMultiKey and MultiKeySize are retained.
 	channel.ChannelInfo = originChannel.ChannelInfo
@@ -1130,7 +1127,11 @@ func UpdateChannel(c *gin.Context) {
 		}
 	}
 	model.InitChannelCache()
-	if proxyChanged {
+	// Channel.Update 会把结构体刷成落库后的结果，此时 ResolvedProxy 才反映真正
+	// 生效的代理（含未提交 proxy_id 时沿用的原值）。
+	normalizedOriginProxy, originProxyErr := service.NormalizeProxyURL(originProxy)
+	normalizedNewProxy, _ := service.NormalizeProxyURL(channel.ResolvedProxy())
+	if originProxyErr != nil || normalizedOriginProxy != normalizedNewProxy {
 		service.InvalidateProxyClient(originProxy)
 	}
 	// 记录变更的字段名（语言无关的字段标识），密钥仅记录"已更换"绝不记录内容。
@@ -1249,6 +1250,9 @@ type fetchModelsRequest struct {
 	AdvancedCustom *string `json:"advanced_custom"`
 	HeaderOverride *string `json:"header_override"`
 	Proxy          *string `json:"proxy"`
+	// ProxyId 让前端在未保存渠道时也能用代理池里的代理拉取模型列表，避免把池中
+	// 代理的明文地址（含凭据）回传给浏览器再传回来。
+	ProxyId *int `json:"proxy_id"`
 }
 
 func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error) {
@@ -1311,6 +1315,9 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 		channelSettings := channel.GetSetting()
 		channelSettings.Proxy = strings.TrimSpace(*req.Proxy)
 		channel.SetSetting(channelSettings)
+	}
+	if req.ProxyId != nil {
+		channel.ProxyId = req.ProxyId
 	}
 
 	if err := validateChannel(channel, false); err != nil {

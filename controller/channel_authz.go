@@ -24,6 +24,11 @@ func channelHasSensitiveChanges(channel *PatchChannel, origin *model.Channel, re
 	if _, ok := requestData["setting"]; ok && !equalStringPtr(channel.Setting, origin.Setting) {
 		return true
 	}
+	// 切换 proxy_id 等于改写渠道的出站代理，与直接编辑 setting 里的代理字面值
+	// 同等敏感，否则只有 ChannelWrite 的管理员能绕过敏感门禁改变出口。
+	if _, ok := requestData["proxy_id"]; ok && channel.GetProxyId() != origin.GetProxyId() {
+		return true
+	}
 	if _, ok := requestData["other"]; ok && channel.Other != origin.Other {
 		return true
 	}
@@ -68,6 +73,7 @@ var channelSensitiveFields = map[string]struct{}{
 	"header_override":     {},
 	"param_override":      {},
 	"setting":             {},
+	"proxy_id":            {},
 	"other":               {},
 	"settings":            {},
 	"key_mode":            {},
