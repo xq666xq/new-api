@@ -17,41 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
-
-import { Window } from 'happy-dom'
-
-const domWindow = new Window()
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLButtonElement',
-  'HTMLInputElement',
-  'HTMLTextAreaElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'MouseEvent',
-  'PointerEvent',
-  'KeyboardEvent',
-  'FocusEvent',
-  'CustomEvent',
-  'MutationObserver',
-  'ResizeObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
+import { afterAll, describe, test } from 'vitest'
 
 const { act, useRef, useState } = await import('react')
 const { createRoot } = await import('react-dom/client')
@@ -187,6 +153,10 @@ function DetectionConfigHarness() {
             monitoringEnabled={monitoringEnabled}
             managed={managed}
             monitoredModels={monitoredModels}
+            endpointSelectItems={[
+              { value: 'auto', label: 'Auto detect (default)' },
+              { value: 'openai-response', label: 'OpenAI Responses' },
+            ]}
             endpointType={endpointType}
             stream={stream}
             onMonitoringEnabledChange={setMonitoringEnabled}
@@ -233,10 +203,9 @@ function findButton(label: string): HTMLButtonElement {
 }
 
 describe('channel test monitoring configuration', () => {
-  after(() => {
+  afterAll(() => {
     apiClient.get = originalGet
     apiClient.put = originalPut
-    domWindow.close()
   })
 
   test('uses a selected template without exposing its request details', async () => {

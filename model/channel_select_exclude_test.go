@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -103,25 +104,25 @@ func TestChannelSelectionSkipsExcludedChannels(t *testing.T) {
 			seedSelectionChannels(t, modelName, newChannels())
 
 			// No exclusions: must land in the top tier.
-			channel, err := GetRandomSatisfiedChannel("default", modelName, "", nil)
+			channel, err := GetRandomSatisfiedChannel("default", modelName, 0, nil)
 			require.NoError(t, err)
 			require.NotNil(t, channel)
 			assert.Contains(t, []int{1, 2}, channel.Id, "first attempt must use the top priority tier")
 
 			// Channel 1 failed: the top tier still has channel 2, so it must be next.
-			channel, err = GetRandomSatisfiedChannel("default", modelName, "", map[int]struct{}{1: {}})
+			channel, err = GetRandomSatisfiedChannel("default", modelName, 0, []dto.ChannelFilter{{Kind: dto.FilterFailedChannels, FailedChannels: map[int]struct{}{1: {}}}})
 			require.NoError(t, err)
 			require.NotNil(t, channel)
 			assert.Equal(t, 2, channel.Id, "same-tier sibling must be tried before descending a tier")
 
 			// Top tier exhausted: descend to the lower tier rather than reusing a failure.
-			channel, err = GetRandomSatisfiedChannel("default", modelName, "", map[int]struct{}{1: {}, 2: {}})
+			channel, err = GetRandomSatisfiedChannel("default", modelName, 0, []dto.ChannelFilter{{Kind: dto.FilterFailedChannels, FailedChannels: map[int]struct{}{1: {}, 2: {}}}})
 			require.NoError(t, err)
 			require.NotNil(t, channel)
 			assert.Equal(t, 3, channel.Id, "must descend to the lower tier once the top tier is exhausted")
 
 			// Everything failed: report no channel instead of retrying a failed one.
-			channel, err = GetRandomSatisfiedChannel("default", modelName, "", map[int]struct{}{1: {}, 2: {}, 3: {}})
+			channel, err = GetRandomSatisfiedChannel("default", modelName, 0, []dto.ChannelFilter{{Kind: dto.FilterFailedChannels, FailedChannels: map[int]struct{}{1: {}, 2: {}, 3: {}}}})
 			require.NoError(t, err)
 			assert.Nil(t, channel, "all candidates excluded must yield no channel, not a failed one")
 		})
@@ -150,7 +151,7 @@ func TestChannelSelectionSingleChannelExcluded(t *testing.T) {
 			t.Cleanup(func() { common.MemoryCacheEnabled = previousMemoryCache })
 			seedSelectionChannels(t, modelName, []*Channel{selectionChannel(7, 0)})
 
-			channel, err := GetRandomSatisfiedChannel("default", modelName, "", map[int]struct{}{7: {}})
+			channel, err := GetRandomSatisfiedChannel("default", modelName, 0, []dto.ChannelFilter{{Kind: dto.FilterFailedChannels, FailedChannels: map[int]struct{}{7: {}}}})
 			require.NoError(t, err)
 			assert.Nil(t, channel, "the only channel already failed; it must not be selected again")
 		})

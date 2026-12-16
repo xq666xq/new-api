@@ -16,6 +16,6 @@ func TestChannelMonitorSkipsRelayQuotaSideEffects(t *testing.T) {
 		PostTextConsumeQuota(nil, info, &dto.Usage{TotalTokens: 1}, nil)
 	})
 	require.NotPanics(t, func() {
-		PostAudioConsumeQuota(nil, info, &dto.Usage{TotalTokens: 1}, "")
+		PostAudioConsumeQuota(nil, info, &dto.Usage{TotalTokens: 1}, nil)
 	})
 }

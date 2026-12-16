@@ -546,15 +546,17 @@ func notifyManagedFlips(events []managedFlipEvent) {
 	}
 }
 
-// notifyManagedFlipBatch fans one action batch out to the existing root-user
-// notification channels and the optional DingTalk action card. Both paths are
+// notifyManagedFlipBatch fans one action batch out to the configured channel
+// watchers and the optional DingTalk action card. Both paths are
 // best-effort and never interrupt the policy sweep.
 func notifyManagedFlipBatch(batch []managedFlipEvent) {
 	notifyType, subject, content := buildManagedRootNotification(batch)
 	if notifyType == "" {
 		return
 	}
-	service.NotifyRootUser(notifyType, subject, content)
+	service.NotifyChannelWatchers(notifyType, func(string) (string, string) {
+		return subject, content
+	})
 	notifyManagedFlipBatchDingTalk(batch)
 }
 

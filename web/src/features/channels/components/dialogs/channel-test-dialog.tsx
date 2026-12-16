@@ -77,12 +77,16 @@ import {
 } from '@/components/ui/tooltip'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { handleServerError } from '@/lib/handle-server-error'
 
 import { updateChannel } from '../../api'
+import { CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
+import { useTaskPluginOption } from '../../hooks/use-task-plugin-option'
 import {
   channelsQueryKeys,
   formatResponseTime,
   handleTestChannel,
+  parseChannelSettings,
 } from '../../lib'
 import type {
   Channel,
@@ -174,6 +178,56 @@ function getLatestChannelTestCachePatch(
 
   return latest?.patch
 }
+
+// `path` is the client path an endpoint is tested on; a plugin channel offers
+// only the endpoints its plugin's routes serve.
+const endpointTypeOptions: Array<{
+  value: string
+  label: string
+  path?: string
+}> = [
+  { value: 'auto', label: 'Auto detect (default)' },
+  {
+    value: 'openai',
+    label: 'OpenAI (/v1/chat/completions)',
+    path: '/v1/chat/completions',
+  },
+  {
+    value: 'openai-response',
+    label: 'OpenAI Responses (/v1/responses)',
+    path: '/v1/responses',
+  },
+  {
+    value: 'openai-response-compact',
+    label: 'OpenAI Response Compaction (/v1/responses/compact)',
+    path: '/v1/responses/compact',
+  },
+  {
+    value: 'anthropic',
+    label: 'Anthropic (/v1/messages)',
+    path: '/v1/messages',
+  },
+  {
+    value: 'gemini',
+    label: 'Gemini (/v1beta/models/{model}:generateContent)',
+    path: '/v1beta/models/{model}:generateContent',
+  },
+  {
+    value: 'jina-rerank',
+    label: 'Jina Rerank (/v1/rerank)',
+    path: '/v1/rerank',
+  },
+  {
+    value: 'image-generation',
+    label: 'Image Generation (/v1/images/generations)',
+    path: '/v1/images/generations',
+  },
+  {
+    value: 'embeddings',
+    label: 'Embeddings (/v1/embeddings)',
+    path: '/v1/embeddings',
+  },
+]
 
 const MODEL_PRICE_ERROR_CODE = 'model_price_error'
 const FAILURE_SUMMARY_MAX_LENGTH = 96
@@ -329,6 +383,26 @@ function ChannelTestDialogContent({
     pageIndex: 0,
     pageSize: 30,
   })
+  const plugin = useTaskPluginOption(
+    currentRow.type === CHANNEL_TYPE_TASK_PLUGIN
+      ? parseChannelSettings(currentRow.setting)?.task_plugin_key
+      : undefined
+  )
+  const relayPaths = plugin?.relayPaths
+  const endpointSelectItems = useMemo(
+    () =>
+      endpointTypeOptions
+        .filter(
+          (option) =>
+            !relayPaths || !option.path || relayPaths.includes(option.path)
+        )
+        .map((option) => ({
+          value: option.value,
+          label: t(option.label),
+        })),
+    [relayPaths, t]
+  )
+
   const dismissBatchProgressToast = useCallback(() => {
     if (batchProgressToastIdRef.current === null) return
 
@@ -785,14 +859,10 @@ function ChannelTestDialogContent({
         refreshChannelLists()
         setIsDeleteFailedDialogOpen(false)
       } else {
-        toast.error(response.message || t('Failed to delete failed models'))
+        handleServerError(response, t('Failed to delete failed models'))
       }
     } catch (error: unknown) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : t('Failed to delete failed models')
-      )
+      handleServerError(error, t('Failed to delete failed models'))
     } finally {
       setIsDeletingFailed(false)
     }
@@ -985,7 +1055,7 @@ function ChannelTestDialogContent({
             <span className='min-w-0 truncate'>{currentRow.name}</span>
           </span>
         }
-        contentClassName='max-h-[90vh] overflow-hidden sm:max-w-4xl'
+        contentClassName='max-h-[min(90dvh,var(--dialog-available-height))] overflow-y-auto sm:max-w-4xl'
         contentHeight='auto'
         bodyClassName='space-y-4'
         footer={
@@ -1022,6 +1092,7 @@ function ChannelTestDialogContent({
             monitoringEnabled={monitoringEnabled}
             managed={managed}
             monitoredModels={monitoredModels}
+            endpointSelectItems={endpointSelectItems}
             endpointType={endpointType}
             stream={effectiveStreamTest}
             onMonitoringEnabledChange={setMonitoringEnabled}

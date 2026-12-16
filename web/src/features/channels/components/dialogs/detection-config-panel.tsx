@@ -82,27 +82,6 @@ import type {
 const NO_TEMPLATE = '__none__'
 
 /** Endpoints the probe/test request can target, in the order they are offered. */
-const endpointTypeOptions: Array<{ value: string; label: string }> = [
-  { value: 'auto', label: 'Auto detect (default)' },
-  { value: 'openai', label: 'OpenAI (/v1/chat/completions)' },
-  { value: 'openai-response', label: 'OpenAI Responses (/v1/responses)' },
-  {
-    value: 'openai-response-compact',
-    label: 'OpenAI Response Compaction (/v1/responses/compact)',
-  },
-  { value: 'anthropic', label: 'Anthropic (/v1/messages)' },
-  {
-    value: 'gemini',
-    label: 'Gemini (/v1beta/models/{model}:generateContent)',
-  },
-  { value: 'jina-rerank', label: 'Jina Rerank (/v1/rerank)' },
-  {
-    value: 'image-generation',
-    label: 'Image Generation (/v1/images/generations)',
-  },
-  { value: 'embeddings', label: 'Embeddings (/v1/embeddings)' },
-]
-
 const endpointSelectContentClass = 'w-[460px] max-w-[calc(100vw-2rem)]'
 const endpointSelectItemClass =
   'items-start py-2 [&_[data-slot=select-item-text]]:min-w-0 [&_[data-slot=select-item-text]]:shrink [&_[data-slot=select-item-text]]:whitespace-normal'
@@ -164,6 +143,7 @@ type DetectionConfigPanelProps = {
   monitoringEnabled: boolean
   managed: boolean
   monitoredModels: string[]
+  endpointSelectItems: Array<{ value: string; label: string }>
   endpointType: string
   stream: boolean
   onMonitoringEnabledChange: (value: boolean) => void
@@ -299,14 +279,7 @@ export const DetectionConfigPanel = forwardRef<
     [templateId, templates]
   )
 
-  const endpointSelectItems = useMemo(
-    () =>
-      endpointTypeOptions.map((option) => ({
-        value: option.value,
-        label: t(option.label),
-      })),
-    [t]
-  )
+  const { endpointSelectItems } = props
   const streamDisabled = STREAM_INCOMPATIBLE_ENDPOINTS.has(props.endpointType)
 
   const clearTemplateSelection = useCallback(() => {
