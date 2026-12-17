@@ -42,6 +42,8 @@ export function ProxyPoolTable() {
   const {
     globalFilter,
     onGlobalFilterChange,
+    columnFilters,
+    onColumnFiltersChange,
     pagination,
     onPaginationChange,
     ensurePageInRange,
@@ -86,6 +88,8 @@ export function ProxyPoolTable() {
     data: proxies,
     columns,
     globalFilter,
+    columnFilters,
+    onColumnFiltersChange,
     pagination,
     onPaginationChange,
     onGlobalFilterChange,
