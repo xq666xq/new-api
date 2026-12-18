@@ -30,6 +30,22 @@ const row: ChannelMonitorRow = {
   managedStates: [],
 }
 
+it('defaults to regular probing with streaming for an unconfigured channel', () => {
+  render(
+    <MonitorConfigDialog
+      row={{ ...row, config: null }}
+      templates={[]}
+      onClose={vi.fn()}
+      onSave={vi.fn()}
+    />
+  )
+
+  expect(
+    screen.getByRole('button', { name: 'Default probing' })
+  ).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('switch', { name: 'Stream Mode' })).toBeChecked()
+})
+
 it('shows the saved request template name and updates the label when switching or clearing it', async () => {
   const user = userEvent.setup()
   render(

@@ -69,7 +69,10 @@ import {
   type ChannelPolicy,
 } from '@/features/channel-monitor/channel-policy'
 import { ChannelPolicyFields } from '@/features/channel-monitor/components/channel-policy-fields'
-import { STREAM_INCOMPATIBLE_ENDPOINTS } from '@/features/channel-monitor/constants'
+import {
+  MONITOR_DEFAULTS,
+  STREAM_INCOMPATIBLE_ENDPOINTS,
+} from '@/features/channel-monitor/constants'
 
 import {
   createMonitorTemplate,
@@ -104,14 +107,6 @@ const BODY_MODE_OPTIONS: Array<{
 
 const MIN_INTERVAL_SECONDS = 5
 const MAX_INTERVAL_SECONDS = 24 * 60 * 60
-// Defaults for a channel that has no saved monitor config yet. Banned-only
-// probing plus hosting is the intended starting point: the policy engine watches
-// the channel and only spends probes on models it has actually banned.
-// Keep in sync with newDefaultConfig in features/channel-monitor/constants.ts.
-const DEFAULT_MONITOR_MODE: ChannelMonitorMode = 'banned_only'
-const DEFAULT_MANAGED = true
-const DEFAULT_INTERVAL_SECONDS = 600
-const DEFAULT_JITTER_SECONDS = 60
 
 let headerId = 0
 
@@ -251,12 +246,15 @@ export const DetectionConfigPanel = forwardRef<
   const applyMonitoredModels = props.onMonitoredModelsChange
   const [configId, setConfigId] = useState(0)
   const [managedPolicy, setManagedPolicy] = useState<ChannelPolicy>()
-  const [monitorMode, setMonitorMode] =
-    useState<ChannelMonitorMode>(DEFAULT_MONITOR_MODE)
-  const [intervalSeconds, setIntervalSeconds] = useState(
-    DEFAULT_INTERVAL_SECONDS
+  const [monitorMode, setMonitorMode] = useState<ChannelMonitorMode>(
+    MONITOR_DEFAULTS.monitorMode
   )
-  const [jitterSeconds, setJitterSeconds] = useState(DEFAULT_JITTER_SECONDS)
+  const [intervalSeconds, setIntervalSeconds] = useState<number>(
+    MONITOR_DEFAULTS.intervalSeconds
+  )
+  const [jitterSeconds, setJitterSeconds] = useState<number>(
+    MONITOR_DEFAULTS.jitterSeconds
+  )
   const [templateId, setTemplateId] = useState(0)
   const [templates, setTemplates] = useState<MonitorTemplate[]>([])
   const [headers, setHeaders] = useState<MonitorHeader[]>([])
@@ -286,7 +284,7 @@ export const DetectionConfigPanel = forwardRef<
     setBodyJson('')
     setAdvancedOpen(false)
     applyEndpointType('auto')
-    applyStream(false)
+    applyStream(MONITOR_DEFAULTS.stream)
   }, [applyEndpointType, applyStream])
 
   useEffect(() => {
@@ -303,17 +301,21 @@ export const DetectionConfigPanel = forwardRef<
         setConfigId(config?.id ?? 0)
         setManagedPolicy(config?.managedPolicy)
         applyMonitoringEnabled(config?.enabled ?? false)
-        applyManaged(config?.managed ?? DEFAULT_MANAGED)
+        applyManaged(config?.managed ?? MONITOR_DEFAULTS.managed)
         applyMonitoredModels(config?.monitoredModels ?? [])
-        setMonitorMode(config?.monitorMode ?? DEFAULT_MONITOR_MODE)
-        setIntervalSeconds(config?.intervalSeconds ?? DEFAULT_INTERVAL_SECONDS)
-        setJitterSeconds(config?.jitterSeconds ?? DEFAULT_JITTER_SECONDS)
+        setMonitorMode(config?.monitorMode ?? MONITOR_DEFAULTS.monitorMode)
+        setIntervalSeconds(
+          config?.intervalSeconds ?? MONITOR_DEFAULTS.intervalSeconds
+        )
+        setJitterSeconds(
+          config?.jitterSeconds ?? MONITOR_DEFAULTS.jitterSeconds
+        )
         setTemplateId(config?.templateId ?? 0)
         setHeaders(cloneHeaders(config?.headers ?? []))
         setBodyMode(config?.bodyMode ?? 'default')
         setBodyJson(config?.bodyJson ?? '')
         applyEndpointType(config?.endpointType ?? 'auto')
-        applyStream(config?.stream ?? false)
+        applyStream(config?.stream ?? MONITOR_DEFAULTS.stream)
         setAdvancedOpen(
           Boolean(
             config &&

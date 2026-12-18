@@ -31,7 +31,10 @@ func setupTaskPluginBindChannelTest(t *testing.T) {
 	sqlDB, err := database.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelManagedState{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.Log{}, &model.AuditLog{}, &model.User{}))
+	require.NoError(t, database.AutoMigrate(
+		&model.Channel{}, &model.Ability{}, &model.ChannelManagedState{}, &model.ChannelMonitorConfig{},
+		&model.SystemTask{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.Log{}, &model.AuditLog{}, &model.User{},
+	))
 	model.DB = database
 	model.LOG_DB = database
 	require.NoError(t, authz.Init(database))

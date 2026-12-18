@@ -137,7 +137,7 @@ async function waitForCondition(
 // the dialog footer does.
 function DetectionConfigHarness() {
   const [endpointType, setEndpointType] = useState('auto')
-  const [stream, setStream] = useState(false)
+  const [stream, setStream] = useState(true)
   const [monitoringEnabled, setMonitoringEnabled] = useState(false)
   const [managed, setManaged] = useState(false)
   const [monitoredModels, setMonitoredModels] = useState<string[]>([])
@@ -264,6 +264,15 @@ describe('channel test monitoring configuration', () => {
 
     await act(async () => root.render(<DetectionConfigHarness />))
 
+    assert.equal(
+      findButton('Default probing').getAttribute('aria-pressed'),
+      'true'
+    )
+    assert.equal(
+      host.querySelector('[data-testid="stream"]')?.textContent,
+      'true'
+    )
+
     const templateTrigger = host.querySelector<HTMLButtonElement>(
       '#monitor-template-select'
     )
@@ -317,8 +326,7 @@ describe('channel test monitoring configuration', () => {
       host.querySelector<HTMLButtonElement>('#channel-managed')
     assert.ok(monitoringSwitch)
     assert.ok(managedSwitch)
-    // Hosting and banned-only probing are already the defaults for a channel
-    // with no saved config, so only monitoring has to be switched on here.
+    // Hosting already defaults to on for a channel with no saved config.
     await act(async () => monitoringSwitch.click())
 
     await act(async () => findButton('Save detection config').click())
@@ -329,7 +337,7 @@ describe('channel test monitoring configuration', () => {
       channel_id: 12,
       enabled: true,
       managed: true,
-      monitor_mode: 'banned_only',
+      monitor_mode: 'default',
       interval_seconds: 600,
       jitter_seconds: 60,
       monitored_models: [],
@@ -345,12 +353,13 @@ describe('channel test monitoring configuration', () => {
     host.remove()
   })
 
-  test('restores a saved template by name after templates load', async () => {
+  test('restores the saved template, probing mode and disabled streaming', async () => {
     installApiFixtures({
       id: 9,
       channel_id: 12,
       endpoint_type: 'openai-response',
-      stream: true,
+      monitor_mode: 'banned_only',
+      stream: false,
       template_id: 5,
       headers: [{ key: 'X-Probe', value: 'template-value' }],
       body_mode: 'override',
@@ -369,6 +378,14 @@ describe('channel test monitoring configuration', () => {
           .querySelector<HTMLButtonElement>('#monitor-template-select')
           ?.textContent?.includes('Streaming probe') === true,
       'saved template name was not restored'
+    )
+    assert.equal(
+      findButton('Banned-only probing').getAttribute('aria-pressed'),
+      'true'
+    )
+    assert.equal(
+      host.querySelector('[data-testid="stream"]')?.textContent,
+      'false'
     )
 
     const templateTrigger = host.querySelector<HTMLButtonElement>(
@@ -435,7 +452,7 @@ describe('channel test monitoring configuration', () => {
         templateTrigger.textContent?.trim() === 'No template' &&
         host.querySelector('[data-testid="endpoint-type"]')?.textContent ===
           'auto' &&
-        host.querySelector('[data-testid="stream"]')?.textContent === 'false',
+        host.querySelector('[data-testid="stream"]')?.textContent === 'true',
       'template request settings were not cleared'
     )
     assert.equal(
@@ -454,12 +471,12 @@ describe('channel test monitoring configuration', () => {
       channel_id: 12,
       enabled: false,
       managed: true,
-      monitor_mode: 'banned_only',
+      monitor_mode: 'default',
       interval_seconds: 600,
       jitter_seconds: 60,
       monitored_models: [],
       endpoint_type: 'auto',
-      stream: false,
+      stream: true,
       template_id: 0,
       headers: [],
       body_mode: 'default',

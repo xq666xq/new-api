@@ -228,7 +228,7 @@ export function initialDraft(ch: BatchChannel): Draft {
         models.includes(m)
       ),
       endpoint_type: config?.endpoint_type || 'auto',
-      stream: config?.stream ?? false,
+      stream: config?.stream ?? defaults.stream,
       template_id: config?.template_id ?? 0,
       headers: (config?.headers ?? []).map((h, i) => ({ ...h, id: String(i) })),
       body_mode: config?.body_mode || 'default',

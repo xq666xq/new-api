@@ -1873,7 +1873,8 @@ func GetTagModels(c *gin.Context) {
 // POST /api/channel/copy/:id
 // Optional query params:
 //
-//	suffix         - string appended to the original name (default "_copy")
+//	name           - full name of the copy (defaults to the original name)
+//	suffix         - legacy suffix, only used when name is omitted
 //	reset_balance  - bool, when true will reset balance & used_quota to 0 (default true)
 func CopyChannel(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
@@ -1882,7 +1883,12 @@ func CopyChannel(c *gin.Context) {
 		return
 	}
 
-	suffix := c.DefaultQuery("suffix", "_copy")
+	name, hasName := c.GetQuery("name")
+	name = strings.TrimSpace(name)
+	if hasName && name == "" {
+		common.ApiErrorT(c, "Channel name is required")
+		return
+	}
 	resetBalance := true
 	if rbStr := c.DefaultQuery("reset_balance", "true"); rbStr != "" {
 		if v, err := strconv.ParseBool(rbStr); err == nil {
@@ -1907,7 +1913,10 @@ func CopyChannel(c *gin.Context) {
 	clone := *origin // shallow copy is sufficient as we will overwrite primitives
 	clone.Id = 0     // let DB auto-generate
 	clone.CreatedTime = common.GetTimestamp()
-	clone.Name = origin.Name + suffix
+	if !hasName {
+		name = origin.Name + c.Query("suffix")
+	}
+	clone.Name = name
 	clone.TestTime = 0
 	clone.ResponseTime = 0
 	if resetBalance {
@@ -1923,7 +1932,7 @@ func CopyChannel(c *gin.Context) {
 	}
 
 	// insert
-	if err := clone.Insert(); err != nil {
+	if err := clone.InsertCopy(origin.Id); err != nil {
 		common.SysError(common.LogText("failed to clone channel: %s", err.Error()))
 		common.ApiErrorT(c, "Failed to copy channel. Please try again later")
 		return

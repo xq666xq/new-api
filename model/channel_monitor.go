@@ -1113,8 +1113,12 @@ func GetAllChannelMonitorConfigs() ([]*ChannelMonitorConfig, error) {
 
 // GetChannelMonitorConfig 返回指定渠道的监控配置，不存在时返回 (nil, nil)。
 func GetChannelMonitorConfig(channelId int) (*ChannelMonitorConfig, error) {
+	return getChannelMonitorConfig(DB, channelId)
+}
+
+func getChannelMonitorConfig(tx *gorm.DB, channelId int) (*ChannelMonitorConfig, error) {
 	var config ChannelMonitorConfig
-	err := DB.Where("channel_id = ?", channelId).First(&config).Error
+	err := tx.Where("channel_id = ?", channelId).First(&config).Error
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, nil

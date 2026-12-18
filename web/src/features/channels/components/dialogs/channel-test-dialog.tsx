@@ -76,6 +76,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import {
+  MONITOR_DEFAULTS,
   MONITOR_ENDPOINT_OPTIONS,
   STREAM_INCOMPATIBLE_ENDPOINTS,
 } from '@/features/channel-monitor/constants'
@@ -307,7 +308,9 @@ function ChannelTestDialogContent({
     typeof toast.loading
   > | null>(null)
   const [endpointType, setEndpointType] = useState('auto')
-  const [isStreamTest, setIsStreamTest] = useState(false)
+  const [isStreamTest, setIsStreamTest] = useState<boolean>(
+    MONITOR_DEFAULTS.stream
+  )
   const [monitoringEnabled, setMonitoringEnabled] = useState(false)
   const [managed, setManaged] = useState(false)
   // The detection panel's save button lives in this dialog's footer, so the
@@ -390,7 +393,7 @@ function ChannelTestDialogContent({
   const resetState = useCallback(() => {
     batchStopRequestedRef.current = true
     setEndpointType('auto')
-    setIsStreamTest(false)
+    setIsStreamTest(MONITOR_DEFAULTS.stream)
     setMonitoringEnabled(false)
     setManaged(false)
     setMonitoredModels([])

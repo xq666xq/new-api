@@ -23,6 +23,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {
@@ -191,6 +192,108 @@ func TestCopyChannelRejectsInvalidLegacyProxySettings(t *testing.T) {
 	var channelCount int64
 	require.NoError(t, db.Model(&model.Channel{}).Count(&channelCount).Error)
 	assert.Equal(t, int64(1), channelCount)
+}
+
+func TestCopyChannelWithMonitoring(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{
+		{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"},
+	} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skipf("%s not configured", dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.ChannelMonitorConfig{}, &model.SystemTask{}))
+			source := model.Channel{Name: "Original", Type: constant.ChannelTypeOpenAI, Models: "a,b", Group: "default", Balance: 12, UsedQuota: 34}
+			require.NoError(t, db.Create(&source).Error)
+			target := fmt.Sprintf("/api/channel/copy/%d", source.Id)
+			copyChannel := func(query string) *model.Channel {
+				t.Helper()
+				response, raw := callChannelAPI(t, CopyChannel, http.MethodPost, target+query, "", idParam(source.Id))
+				require.True(t, response.Success, raw)
+				var data struct {
+					ID int `json:"id"`
+				}
+				require.NoError(t, common.Unmarshal(response.Data, &data))
+				require.NotEqual(t, source.Id, data.ID)
+				copied, err := model.GetChannelById(data.ID, false)
+				require.NoError(t, err)
+				return copied
+			}
+
+			response, _ := callChannelAPI(t, CopyChannel, http.MethodPost, target+"?name=++", "", idParam(source.Id))
+			require.False(t, response.Success)
+			plain := copyChannel("")
+			assert.Equal(t, source.Name, plain.Name)
+			assert.Zero(t, plain.Balance)
+			assert.Zero(t, plain.UsedQuota)
+			cfg, err := model.GetChannelMonitorConfig(plain.Id)
+			require.NoError(t, err)
+			assert.Nil(t, cfg)
+
+			original := model.ChannelMonitorConfig{
+				ChannelId: source.Id, Enabled: true, Managed: true, Stream: false,
+				MonitorMode: model.ChannelMonitorModeBannedOnly, EndpointType: "openai",
+				IntervalSeconds: 240, JitterSeconds: 12, MonitoredModels: model.JSONValue(`["a"]`),
+				PolicyData: model.JSONValue(`{"curfew":{"enabled":true,"start":"22:00","end":"06:00"}}`),
+				TemplateId: 9, TemplateName: "custom", Headers: model.JSONValue(`[{"key":"X-Test","value":"one"}]`),
+				BodyMode: model.MonitorBodyModeMerge, BodyJson: `{"input":"test"}`, Remark: "saved",
+				LastCheckedAt: 100, NextCheckAt: -1, ErrorProbeModels: model.JSONValue(`["a"]`), CreatedTime: 1, UpdatedTime: 2,
+			}
+			require.NoError(t, db.Create(&original).Error)
+			before, err := model.GetChannelMonitorConfig(source.Id)
+			require.NoError(t, err)
+			require.NotNil(t, before)
+			copied := copyChannel("?name=+New+%26+Backup+&suffix=_old&reset_balance=false")
+			assert.Equal(t, "New & Backup", copied.Name)
+			assert.Equal(t, source.Balance, copied.Balance)
+			assert.Equal(t, source.UsedQuota, copied.UsedQuota)
+			cfg, err = model.GetChannelMonitorConfig(copied.Id)
+			require.NoError(t, err)
+			require.NotNil(t, cfg)
+			assert.NotEqual(t, before.Id, cfg.Id)
+			assert.Greater(t, cfg.CreatedTime, before.CreatedTime)
+			assert.Greater(t, cfg.UpdatedTime, before.UpdatedTime)
+			want := *before
+			want.Id, want.ChannelId = cfg.Id, copied.Id
+			want.CreatedTime, want.UpdatedTime = cfg.CreatedTime, cfg.UpdatedTime
+			want.LastCheckedAt, want.NextCheckAt, want.ErrorProbeModels = 0, 0, nil
+			assert.Equal(t, want, *cfg)
+			require.NoError(t, db.Model(cfg).Update("stream", true).Error)
+			after, err := model.GetChannelMonitorConfig(source.Id)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+
+			require.NoError(t, db.Model(&original).Update("enabled", false).Error)
+			paused := copyChannel("")
+			cfg, err = model.GetChannelMonitorConfig(paused.Id)
+			require.NoError(t, err)
+			require.NotNil(t, cfg)
+			assert.False(t, cfg.Enabled)
+			assert.Equal(t, before.MonitoredModels, cfg.MonitoredModels)
+
+			// A failed monitor insert must roll back both the channel and its abilities.
+			require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:fail_monitor", func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Dest.(*model.ChannelMonitorConfig); ok {
+					tx.AddError(fmt.Errorf("monitor write failed"))
+				}
+			}))
+			response, _ = callChannelAPI(t, CopyChannel, http.MethodPost, target, "", idParam(source.Id))
+			require.False(t, response.Success)
+			var count int64
+			require.NoError(t, db.Model(&model.Channel{}).Count(&count).Error)
+			assert.Equal(t, int64(4), count)
+			require.NoError(t, db.Model(&model.Ability{}).Count(&count).Error)
+			assert.Equal(t, int64(6), count)
+
+			require.NoError(t, db.Delete(&original).Error)
+			legacy := copyChannel("?suffix=_legacy")
+			assert.Equal(t, "Original_legacy", legacy.Name)
+			cfg, err = model.GetChannelMonitorConfig(legacy.Id)
+			require.NoError(t, err)
+			assert.Nil(t, cfg)
+		})
+	}
 }
 
 func TestDeleteChannelResetsProxyCacheWhenPreReadFails(t *testing.T) {
@@ -1046,6 +1149,27 @@ func TestBatchEditChannels(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, wantDue, len(due) == 1, "hour %d", hour)
 			}
+			var unconfiguredDetails struct {
+				Data []model.ChannelEditDetails `json:"data"`
+			}
+			modelManagementRequest(t, GetChannelEditDetails, http.MethodPost, "/api/channel/batch/details", gin.H{"ids": []int{3}}, &unconfiguredDetails)
+			require.Len(t, unconfiguredDetails.Data, 1)
+			require.Nil(t, unconfiguredDetails.Data[0].Monitor)
+			defaultsEdit := model.ChannelBatchEdit{Preview: true, Channels: []model.ChannelRowEdit{{
+				ID: 3, Version: unconfiguredDetails.Data[0].Version,
+				ChannelEdits: model.ChannelEdits{Monitor: &model.ChannelMonitorEdit{
+					Enabled: common.GetPointer(true), MonitoredModels: common.GetPointer([]string{"a"}),
+				}},
+			}}}
+			defaultsPreview := request(defaultsEdit)
+			require.True(t, defaultsPreview.Success, defaultsPreview.Message)
+			defaultsEdit.Preview, defaultsEdit.Revision = false, defaultsPreview.Data.Revision
+			require.True(t, request(defaultsEdit).Success)
+			unconfiguredMonitor, err := model.GetChannelMonitorConfig(3)
+			require.NoError(t, err)
+			require.NotNil(t, unconfiguredMonitor)
+			assert.Equal(t, model.ChannelMonitorModeDefault, unconfiguredMonitor.MonitorMode)
+			assert.True(t, unconfiguredMonitor.Stream)
 			assert.False(t, flagsRequest(monitorEdit).Success, "stale monitor version")
 
 			// Make the final sync write fail after both channels and abilities changed.

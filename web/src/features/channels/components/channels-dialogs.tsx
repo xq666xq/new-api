@@ -89,10 +89,13 @@ export function ChannelsDialogs() {
       />
 
       {/* Copy Channel Dialog */}
-      <CopyChannelDialog
-        open={open === 'copy-channel'}
-        onOpenChange={(v) => !v && setOpen(null)}
-      />
+      {open === 'copy-channel' && currentRow && (
+        <CopyChannelDialog
+          key={currentRow.id}
+          channel={currentRow}
+          onClose={() => setOpen(null)}
+        />
+      )}
 
       {/* Multi-Key Management Dialog */}
       <MultiKeyManageDialog

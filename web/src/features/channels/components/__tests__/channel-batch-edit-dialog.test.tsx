@@ -252,10 +252,18 @@ test('shows all tabs and saves different priorities and explicit false/zero per 
 test('sets monitoring for each channel’s own models and keeps per-row overrides across tabs', async () => {
   const { user, tab, button, put, onSaved } = await renderEditor()
   await tab('Monitoring configuration')
+  const unconfigured = within(
+    screen.getByRole('group', { name: 'Monitoring configuration · Alpha #12' })
+  )
+  expect(unconfigured.getByLabelText('Monitoring mode')).toHaveValue('default')
+  expect(
+    unconfigured.getByRole('switch', { name: 'Stream Mode' })
+  ).toBeChecked()
   await button('Set for all')
   const all = within(screen.getByRole('dialog', { name: /Set for all/ }))
   await user.selectOptions(all.getByLabelText('Enable monitoring'), 'true')
-  await user.selectOptions(all.getByLabelText('Monitoring mode'), 'default')
+  await user.selectOptions(all.getByLabelText('Monitoring mode'), 'banned_only')
+  await user.selectOptions(all.getByLabelText('Stream Mode'), 'false')
   await user.selectOptions(all.getByLabelText('Monitored models'), 'all')
   await button('Apply to all')
   const alpha = within(
@@ -275,7 +283,8 @@ test('sets monitoring for each channel’s own models and keeps per-row override
         id: 12,
         monitor: {
           enabled: true,
-          monitor_mode: 'default',
+          monitor_mode: 'banned_only',
+          stream: false,
           jitter_seconds: 0,
           monitored_models: ['gpt-a'],
         },
@@ -284,7 +293,8 @@ test('sets monitoring for each channel’s own models and keeps per-row override
         id: 17,
         monitor: {
           enabled: true,
-          monitor_mode: 'default',
+          monitor_mode: 'banned_only',
+          stream: false,
           monitored_models: ['gpt-b'],
         },
       },

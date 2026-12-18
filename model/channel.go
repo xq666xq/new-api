@@ -23,6 +23,7 @@ import (
 	"github.com/samber/lo"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 type Channel struct {
@@ -626,6 +627,32 @@ func (channel *Channel) Insert() error {
 	}
 	defer BumpSyncTopic(SyncTopicChannels)
 	err = channel.AddAbilities(nil)
+	return err
+}
+
+// InsertCopy creates the channel, its abilities and any monitoring configuration atomically.
+func (channel *Channel) InsertCopy(sourceID int) error {
+	err := DB.Session(&gorm.Session{Logger: gormlogger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(channel).Error; err != nil {
+			return err
+		}
+		if err := channel.AddAbilities(tx); err != nil {
+			return err
+		}
+		config, err := getChannelMonitorConfig(tx, sourceID)
+		if err != nil || config == nil {
+			return err
+		}
+		// Start a fresh schedule without inheriting a queued error probe.
+		config.ChannelId = channel.Id
+		config.LastCheckedAt = 0
+		config.NextCheckAt = 0
+		config.ErrorProbeModels = nil
+		return saveChannelMonitorConfig(tx, config, nil)
+	})
+	if err == nil {
+		BumpSyncTopic(SyncTopicChannels)
+	}
 	return err
 }
 

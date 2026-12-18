@@ -28,41 +28,37 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
 import { handleCopyChannel } from '../../lib'
-import { useChannels } from '../channels-provider'
+import type { Channel } from '../../types'
 
 type CopyChannelDialogProps = {
-  open: boolean
-  onOpenChange: (open: boolean) => void
+  channel: Pick<Channel, 'id' | 'name'>
+  onClose: () => void
 }
 
 export function CopyChannelDialog({
-  open,
-  onOpenChange,
+  channel,
+  onClose,
 }: CopyChannelDialogProps) {
   const { t } = useTranslation()
-  const { currentRow } = useChannels()
   const queryClient = useQueryClient()
-  const [suffix, setSuffix] = useState('_copy')
+  const [name, setName] = useState(channel.name)
   const [resetBalance, setResetBalance] = useState(true)
   const [isCopying, setIsCopying] = useState(false)
 
-  if (!currentRow) return null
+  const trimmedName = name.trim()
 
   const handleCopy = async () => {
+    if (!trimmedName || isCopying) return
     setIsCopying(true)
 
     await handleCopyChannel(
-      currentRow.id,
+      channel.id,
       {
-        suffix,
+        name: trimmedName,
         reset_balance: resetBalance,
       },
       queryClient,
-      () => {
-        onOpenChange(false)
-        setSuffix('_copy')
-        setResetBalance(true)
-      }
+      onClose
     )
 
     setIsCopying(false)
@@ -70,27 +66,22 @@ export function CopyChannelDialog({
 
   return (
     <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
+      open
+      onOpenChange={(open) => !open && !isCopying && onClose()}
       title={t('Copy Channel')}
       description={
         <>
-          {t('Create a copy of:')}
-          <strong>{currentRow.name}</strong>
+          {t('Create a copy of:')} <strong>{channel.name}</strong>
         </>
       }
       contentHeight='auto'
       bodyClassName='space-y-4'
       footer={
         <>
-          <Button
-            variant='outline'
-            onClick={() => onOpenChange(false)}
-            disabled={isCopying}
-          >
+          <Button variant='outline' onClick={onClose} disabled={isCopying}>
             {t('Cancel')}
           </Button>
-          <Button onClick={handleCopy} disabled={isCopying}>
+          <Button onClick={handleCopy} disabled={isCopying || !trimmedName}>
             {isCopying && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
             {isCopying ? t('Copying...') : t('Copy Channel')}
           </Button>
@@ -99,18 +90,21 @@ export function CopyChannelDialog({
     >
       <div className='space-y-4 py-4'>
         <div className='space-y-2'>
-          <Label htmlFor='suffix'>{t('Name Suffix')}</Label>
+          <Label htmlFor='copy-channel-name'>{t('Channel name')}</Label>
           <Input
-            id='suffix'
-            placeholder={t('_copy')}
-            value={suffix}
-            onChange={(e) => setSuffix(e.target.value)}
+            id='copy-channel-name'
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+            aria-invalid={!trimmedName}
+            aria-describedby={!trimmedName ? 'copy-name-error' : undefined}
             disabled={isCopying}
           />
-          <p className='text-muted-foreground text-xs'>
-            {t('New name will be:')} {currentRow.name}
-            {suffix}
-          </p>
+          {!trimmedName && (
+            <p id='copy-name-error' className='text-destructive text-xs'>
+              {t('Channel name is required')}
+            </p>
+          )}
         </div>
 
         <div className='flex items-center space-x-2'>

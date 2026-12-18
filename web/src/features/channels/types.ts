@@ -448,7 +448,7 @@ export interface ChannelTestParams {
 }
 
 export interface CopyChannelParams {
-  suffix?: string
+  name?: string
   reset_balance?: boolean
 }
 

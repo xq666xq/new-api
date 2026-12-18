@@ -85,27 +85,25 @@ export function channelsUsingTemplate(
   return rows.filter((row) => row.config?.templateName === templateName)
 }
 
-/**
- * A fresh default config used when configuring an unmonitored channel. Banned-only
- * probing plus hosting is the intended starting point: the policy engine watches the
- * channel and only spends probes on models it has actually banned. Keep in sync with
- * the DEFAULT_* constants in
- * features/channels/components/dialogs/detection-config-panel.tsx.
- */
+/** Shared by the channel test dialog and both monitoring editors. */
+export const MONITOR_DEFAULTS = {
+  monitorMode: 'default',
+  stream: true,
+  intervalSeconds: 600,
+  jitterSeconds: 60,
+  managed: true,
+} as const
+
 export function newDefaultConfig(): MonitorConfig {
   return {
+    ...MONITOR_DEFAULTS,
     enabled: true,
-    monitorMode: 'banned_only',
     endpointType: 'auto',
-    stream: true,
-    intervalSeconds: 600,
-    jitterSeconds: 60,
     monitoredModels: [],
     templateName: '',
     headers: [],
     bodyMode: 'default',
     bodyJson: '',
     remark: '',
-    managed: true,
   }
 }

@@ -114,7 +114,7 @@ func batchMonitorConfigs(tx *gorm.DB, ids []int, lock bool) (map[int]*ChannelMon
 func (edit ChannelMonitorEdit) plan(tx *gorm.DB, ch *Channel, existing *ChannelMonitorConfig, validate func(*ChannelMonitorConfig, []string) error) (*ChannelMonitorConfig, error) {
 	var version string
 	cfg := ChannelMonitorConfig{
-		ChannelId: ch.Id, Managed: true, MonitorMode: ChannelMonitorModeBannedOnly,
+		ChannelId: ch.Id, Managed: true, MonitorMode: ChannelMonitorModeDefault, Stream: true,
 		EndpointType: "auto", BodyMode: MonitorBodyModeDefault,
 		IntervalSeconds: ChannelMonitorDefaultIntervalSeconds,
 		JitterSeconds:   ChannelMonitorDefaultJitterSeconds,
