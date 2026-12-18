@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { TFunction } from 'i18next'
 import type { FieldErrors, FieldPath } from 'react-hook-form'
 
 import type { TaskPluginOption } from '../api'
@@ -23,6 +24,7 @@ import {
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_TASK_PLUGIN,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
+  FIELD_PASSTHROUGH_TYPES,
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../constants'
@@ -113,6 +115,50 @@ const CONFIGURATION_BLOCKS = {
   }
 >
 
+export const passthroughKeys = CONFIGURATION_BLOCKS.fieldPassthrough.fields
+export type PassthroughKey = (typeof passthroughKeys)[number]
+
+export function getPassthroughKeys(
+  type: number,
+  provider = false
+): PassthroughKey[] {
+  if (
+    !FIELD_PASSTHROUGH_TYPES.has(type) ||
+    (type === CHANNEL_TYPE_TASK_PLUGIN && !provider)
+  ) {
+    return []
+  }
+  return passthroughKeys.filter((key) => {
+    switch (key) {
+      case 'disable_store':
+      case 'allow_safety_identifier':
+      case 'allow_include_obfuscation':
+        return OPENAI_FIELD_PASSTHROUGH_TYPES.has(type)
+      case 'allow_speed':
+        return CLAUDE_FIELD_PASSTHROUGH_TYPES.has(type)
+      case 'claude_beta_query':
+        return type === 14
+      default:
+        return true
+    }
+  })
+}
+
+export function getPassthroughLabels(t: TFunction, type: number) {
+  return {
+    allow_service_tier: t('Allow service_tier passthrough'),
+    disable_store: t('Disable store passthrough'),
+    allow_safety_identifier: t('Allow safety_identifier passthrough'),
+    allow_include_obfuscation: t('Allow include usage obfuscation passthrough'),
+    allow_inference_geo:
+      type === 14
+        ? t('Allow inference_geo passthrough')
+        : t('Allow inference geography passthrough'),
+    allow_speed: t('Allow speed passthrough'),
+    claude_beta_query: t('Allow Claude beta query passthrough'),
+  } satisfies Record<PassthroughKey, string>
+}
+
 export type ChannelConfigurationBlock = keyof typeof CONFIGURATION_BLOCKS
 
 export function getChannelConfigurationSection(
@@ -152,11 +198,6 @@ export function getChannelConfigurationState(
   plugin?: Pick<TaskPluginOption, 'provider' | 'responsesWebsocket'>
 ) {
   const pluginChannel = values.type === CHANNEL_TYPE_TASK_PLUGIN
-  const relays = !pluginChannel || plugin?.provider === true
-  const openaiPassthrough =
-    relays && OPENAI_FIELD_PASSTHROUGH_TYPES.has(values.type)
-  const claudePassthrough =
-    relays && CLAUDE_FIELD_PASSTHROUGH_TYPES.has(values.type)
   const configured: Record<ChannelConfigurationBlock, boolean> = {
     modelMapping: hasConfiguredJson(values.model_mapping),
     routingStrategy: Boolean(
@@ -182,16 +223,8 @@ export function getChannelConfigurationState(
       values.system_prompt?.trim() ||
       values.system_prompt_override
     ),
-    fieldPassthrough: Boolean(
-      ((openaiPassthrough || claudePassthrough) &&
-        (values.allow_service_tier || values.allow_inference_geo)) ||
-      (openaiPassthrough &&
-        (values.disable_store ||
-          values.allow_safety_identifier ||
-          values.allow_include_obfuscation)) ||
-      (claudePassthrough &&
-        (values.allow_speed ||
-          (values.type === 14 && values.claude_beta_query)))
+    fieldPassthrough: getPassthroughKeys(values.type, plugin?.provider).some(
+      (key) => values[key]
     ),
     extraSettings: Boolean(
       values.proxy?.trim() ||

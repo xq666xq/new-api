@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { TFunction } from 'i18next'
+
 // ============================================================================
 // Model Mapping Validation Utilities
 // ============================================================================
@@ -36,7 +38,7 @@ export function parseModelsString(modelsStr: string): string[] {
  * Format models array to string
  */
 export function formatModelsArray(models: string[]): string {
-  return Array.from(new Set(models)).join(',')
+  return [...new Set(models)].join(',')
 }
 
 /**
@@ -44,6 +46,77 @@ export function formatModelsArray(models: string[]): string {
  */
 export function normalizeModelName(model: string): string {
   return typeof model === 'string' ? model.trim() : ''
+}
+
+export type ModelMappingGuardrail = {
+  invalidJson: boolean
+  entries: Array<{ source: string; target: string }>
+  missingSourceModels: string[]
+  exposedTargetModels: string[]
+}
+
+export function getModelMappingGuardrail(
+  mapping: string | undefined,
+  models: string[]
+): ModelMappingGuardrail {
+  const empty: ModelMappingGuardrail = {
+    invalidJson: false,
+    entries: [],
+    missingSourceModels: [],
+    exposedTargetModels: [],
+  }
+  if (!mapping?.trim()) return empty
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(mapping)
+  } catch {
+    return { ...empty, invalidJson: true }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ...empty, invalidJson: true }
+  }
+
+  const entries: ModelMappingGuardrail['entries'] = []
+  const sources = new Set<string>()
+  const targets = new Set<string>()
+  for (const [from, to] of Object.entries(parsed)) {
+    if (typeof to !== 'string') return { ...empty, invalidJson: true }
+    const source = from.trim()
+    const target = to.trim()
+    if (!source || !target) continue
+    entries.push({ source, target })
+    sources.add(source)
+    targets.add(target)
+  }
+  const published = new Set(models)
+  return {
+    invalidJson: false,
+    entries,
+    missingSourceModels: [...sources].filter((name) => !published.has(name)),
+    // A target can itself be a public request name in another mapping.
+    exposedTargetModels: [...targets].filter(
+      (name) => published.has(name) && !sources.has(name)
+    ),
+  }
+}
+
+export function modelOptionsWithRedirects(
+  models: Iterable<string>,
+  entries: ModelMappingGuardrail['entries'],
+  t: TFunction
+) {
+  const targetBySource = new Map(
+    entries.map(({ source, target }) => [source, target])
+  )
+  return Array.from(models, (model) => {
+    const target = targetBySource.get(model)
+    return {
+      value: model,
+      label: model,
+      hint: target ? t('Redirects to {{model}}', { model: target }) : undefined,
+    }
+  })
 }
 
 /**
@@ -65,7 +138,7 @@ export function extractMappingSourceModels(modelMapping: string): string[] {
       .map((key) => key.trim())
       .filter(Boolean)
 
-    return Array.from(new Set(keys))
+    return [...new Set(keys)]
   } catch {
     return []
   }
@@ -90,7 +163,7 @@ export function extractRedirectModels(modelMapping: string): string[] {
       .map((value) => (typeof value === 'string' ? value.trim() : undefined))
       .filter((value): value is string => Boolean(value))
 
-    return Array.from(new Set(values))
+    return [...new Set(values)]
   } catch {
     return []
   }
@@ -157,7 +230,7 @@ export function findMissingModelsInMapping(
     .map((key) => normalizeModelName(key))
     .filter((key) => key && !modelSet.has(key))
 
-  return Array.from(new Set(missingModels))
+  return [...new Set(missingModels)]
 }
 
 /**
@@ -239,9 +312,7 @@ export function categorizeModelsWithRedirect(
   ])
 
   const redirectOnlySet = new Set(
-    Array.from(normalizedRedirectModels).filter(
-      (m) => !normalizedCurrentModels.has(m)
-    )
+    [...normalizedRedirectModels].filter((m) => !normalizedCurrentModels.has(m))
   )
 
   return {

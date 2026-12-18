@@ -24,7 +24,6 @@ import {
   PlayCircle,
   Settings2,
   ShieldCheck,
-  Star,
   Trash2,
   Zap,
 } from 'lucide-react'
@@ -68,19 +67,18 @@ import {
   deleteMonitorTemplate,
   getChannelMonitorList,
   getChannelMonitorSetting,
-  getChannelRecommendations,
   getManagedPolicy,
   getMonitorQuestions,
   getMonitorTemplates,
   saveChannelMonitorConfig,
-  saveChannelRecommendations,
   triggerChannelMonitorNow,
   updateChannelMonitorSetting,
   updateManagedPolicy,
   updateMonitorQuestion,
   updateMonitorTemplate,
 } from './api'
-import { ChannelRecommendationDialog } from './components/channel-recommendation-dialog'
+import { curfewTimeError } from './channel-policy'
+import { CurfewTimeFields } from './components/curfew-time-fields'
 import { ManagedPolicyDialog } from './components/managed-policy-dialog'
 import { ManualProbeDialog } from './components/manual-probe-dialog'
 import { MonitorConfigDialog } from './components/monitor-config-dialog'
@@ -96,7 +94,6 @@ import { canRunManualProbe, getManualProbeModels } from './probe-availability'
 import type {
   ChannelMonitorRow,
   ChannelMonitorSetting,
-  ChannelRecommendationRow,
   ManagedPolicySetting,
   MonitorConfig,
   MonitorQuestion,
@@ -255,12 +252,6 @@ const MONITOR_SETTINGS_KEY = ['channel-monitor', 'settings']
 const MONITOR_QUESTIONS_KEY = ['channel-monitor', 'questions']
 const MONITOR_TEMPLATES_KEY = ['channel-monitor', 'templates']
 const MONITOR_POLICY_KEY = ['channel-monitor', 'managed-policy']
-const MONITOR_RECOMMENDATIONS_KEY = ['channel-monitor', 'recommendations']
-
-/** Basic "HH:MM" 24-hour validation used to gate the curfew save button. */
-function isValidClock(value: string): boolean {
-  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value)
-}
 
 // Probe timeout bounds, mirroring the backend clamp (operation_setting). The UI
 // validates against these so an out-of-range value is caught before the request.
@@ -271,8 +262,7 @@ const MONITOR_PROBE_CONCURRENCY_MAX = 128
 
 /**
  * Curfew control: a popover holding the daily quiet-window switch and its
- * start/end time inputs. Placed right after the master switch. While curfew is
- * active no channel/model is probed at all; the window wraps past midnight when
+ * start/end time inputs. Channels inherit this window by default. It wraps past midnight when
  * start is later than end (e.g. 23:00 → 07:00). Local edits are staged and only
  * pushed on "Save" so a half-typed time never triggers a probe pause.
  */
@@ -318,7 +308,7 @@ function CurfewControl({
     setting.probeConcurrency,
   ])
 
-  const timesValid = isValidClock(start) && isValidClock(end)
+  const timeError = enabled && curfewTimeError(start, end)
   const timeoutValue = Number(timeout)
   const timeoutValid =
     Number.isInteger(timeoutValue) &&
@@ -329,7 +319,7 @@ function CurfewControl({
     Number.isInteger(concurrencyValue) &&
     concurrencyValue >= MONITOR_PROBE_CONCURRENCY_MIN &&
     concurrencyValue <= MONITOR_PROBE_CONCURRENCY_MAX
-  const canSave = timesValid && timeoutValid && concurrencyValid && !saving
+  const canSave = !timeError && timeoutValid && concurrencyValid && !saving
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -356,7 +346,7 @@ function CurfewControl({
           <div className='text-sm font-medium'>{t('Monitoring curfew')}</div>
           <p className='text-muted-foreground text-xs'>
             {t(
-              'While active, no channel or model is probed. The window wraps past midnight when the start is later than the end.'
+              'Scheduled probes pause for channels that inherit this curfew. If the start is later than the end, the window spans midnight.'
             )}
           </p>
         </div>
@@ -370,36 +360,15 @@ function CurfewControl({
             onCheckedChange={setEnabled}
           />
         </div>
-        <div className='grid grid-cols-2 gap-3'>
-          <div className='space-y-1.5'>
-            <Label htmlFor='curfew-start' className='text-xs'>
-              {t('Start Time')}
-            </Label>
-            <Input
-              id='curfew-start'
-              type='time'
-              value={start}
-              disabled={!enabled}
-              onChange={(e) => setStart(e.target.value)}
-            />
-          </div>
-          <div className='space-y-1.5'>
-            <Label htmlFor='curfew-end' className='text-xs'>
-              {t('End Time')}
-            </Label>
-            <Input
-              id='curfew-end'
-              type='time'
-              value={end}
-              disabled={!enabled}
-              onChange={(e) => setEnd(e.target.value)}
-            />
-          </div>
-        </div>
-        {enabled && !timesValid && (
-          <p className='text-destructive text-xs'>
-            {t('Enter valid times in HH:MM format.')}
-          </p>
+        <CurfewTimeFields
+          start={start}
+          end={end}
+          disabled={!enabled}
+          onStartChange={setStart}
+          onEndChange={setEnd}
+        />
+        {timeError && (
+          <p className='text-destructive text-xs'>{t(timeError)}</p>
         )}
         <div className='space-y-1.5 border-t pt-4'>
           <Label htmlFor='probe-timeout' className='text-sm'>
@@ -494,7 +463,6 @@ export function ChannelMonitor() {
   const [managingQuestions, setManagingQuestions] = useState(false)
   const [managingTemplates, setManagingTemplates] = useState(false)
   const [managingPolicy, setManagingPolicy] = useState(false)
-  const [managingRecommendations, setManagingRecommendations] = useState(false)
   const [probing, setProbing] = useState<ChannelMonitorRow | null>(null)
   const [pendingDelete, setPendingDelete] = useState<ChannelMonitorRow | null>(
     null
@@ -523,12 +491,6 @@ export function ChannelMonitor() {
     queryFn: getManagedPolicy,
     enabled: managingPolicy,
   })
-  const { data: recommendations = [], isLoading: recommendationsLoading } =
-    useQuery({
-      queryKey: MONITOR_RECOMMENDATIONS_KEY,
-      queryFn: getChannelRecommendations,
-      enabled: managingRecommendations,
-    })
 
   const configuredCount = useMemo(
     () => rows.filter((r) => r.config).length,
@@ -605,15 +567,6 @@ export function ChannelMonitor() {
     onSuccess: () => {
       toast.success(t('Policy saved'))
       invalidatePolicy()
-    },
-  })
-
-  const saveRecommendations = useMutation({
-    mutationFn: (next: ChannelRecommendationRow[]) =>
-      saveChannelRecommendations(next),
-    onSuccess: (saved) => {
-      queryClient.setQueryData(MONITOR_RECOMMENDATIONS_KEY, saved)
-      toast.success(t('Recommendations saved'))
     },
   })
 
@@ -716,18 +669,31 @@ export function ChannelMonitor() {
   }
 
   const handleSave = (id: number, config: MonitorConfig) =>
-    saveConfig.mutate({ id, config })
+    saveConfig.mutate(
+      { id, config },
+      {
+        onSuccess: () =>
+          setEditing((current) => (current?.id === id ? null : current)),
+        onError: (error) => toast.error(t(error.message)),
+      }
+    )
 
   // Row-level shortcuts for the two channel switches, so the common
   // enable/disable and hosting toggles need no trip through the edit dialog.
   const toggleEnabled = (row: ChannelMonitorRow, enabled: boolean) => {
     if (!row.config) return
-    saveConfig.mutate({ id: row.id, config: { ...row.config, enabled } })
+    saveConfig.mutate({
+      id: row.id,
+      config: { ...row.config, enabled, managedPolicy: undefined },
+    })
   }
 
   const toggleManaged = (row: ChannelMonitorRow, managed: boolean) => {
     if (!row.config) return
-    saveConfig.mutate({ id: row.id, config: { ...row.config, managed } })
+    saveConfig.mutate({
+      id: row.id,
+      config: { ...row.config, managed, managedPolicy: undefined },
+    })
   }
 
   return (
@@ -770,15 +736,6 @@ export function ChannelMonitor() {
         </span>
       </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
-        <Button
-          type='button'
-          variant='outline'
-          size='sm'
-          onClick={() => setManagingRecommendations(true)}
-        >
-          <Star data-icon='inline-start' className='size-3.5' />
-          {t('Channel recommendation')}
-        </Button>
         <Button
           type='button'
           variant='outline'
@@ -1119,17 +1076,6 @@ export function ChannelMonitor() {
             onClose={() => setManagingPolicy(false)}
             onSave={async (next) => {
               await savePolicy.mutateAsync(next)
-            }}
-          />
-
-          <ChannelRecommendationDialog
-            open={managingRecommendations}
-            rows={recommendations}
-            loading={recommendationsLoading}
-            saving={saveRecommendations.isPending}
-            onClose={() => setManagingRecommendations(false)}
-            onSave={async (next) => {
-              await saveRecommendations.mutateAsync(next)
             }}
           />
         </div>

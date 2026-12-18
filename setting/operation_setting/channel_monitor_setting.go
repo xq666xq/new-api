@@ -10,8 +10,8 @@ import (
 // managed-policy follow-up are allowed to run. Disabling it pauses new work but
 // intentionally preserves per-channel configs, probe history, and managed state.
 //
-// Curfew is an optional daily quiet window: while active, no channel/model is
-// probed at all (see IsChannelMonitorCurfewActive). It only gates probing, not
+// Curfew is the default daily quiet window for periodic probes. Channels can
+// override or disable it independently. It only gates probing, not
 // status queries or persisted data. CurfewStart/CurfewEnd are local-time
 // "HH:MM" strings; a window whose start is later than its end wraps past
 // midnight (e.g. 23:00 → 07:00).
@@ -120,17 +120,21 @@ func parseCurfewMinutes(value string) (int, bool) {
 	return t.Hour()*60 + t.Minute(), true
 }
 
-// IsChannelMonitorCurfewActive reports whether the given local time falls inside
-// the configured daily curfew window. It returns false when curfew is disabled
-// or misconfigured (unparseable bounds, or equal start/end which would describe
-// an empty or full-day window). A window whose start is after its end wraps
-// across midnight.
+func ValidCurfewTime(value string) bool {
+	_, ok := parseCurfewMinutes(value)
+	return len(value) == len("15:04") && ok
+}
+
+// IsChannelMonitorCurfewActive reports the global default, including for
+// notifications at the start and end of the global window.
 func IsChannelMonitorCurfewActive(now time.Time) bool {
-	if !channelMonitorSetting.CurfewEnabled {
-		return false
-	}
-	start, okStart := parseCurfewMinutes(channelMonitorSetting.CurfewStart)
-	end, okEnd := parseCurfewMinutes(channelMonitorSetting.CurfewEnd)
+	return channelMonitorSetting.CurfewEnabled && InCurfewWindow(now, channelMonitorSetting.CurfewStart, channelMonitorSetting.CurfewEnd)
+}
+
+// InCurfewWindow uses local clock time, inclusive start and exclusive end.
+func InCurfewWindow(now time.Time, startTime, endTime string) bool {
+	start, okStart := parseCurfewMinutes(startTime)
+	end, okEnd := parseCurfewMinutes(endTime)
 	if !okStart || !okEnd || start == end {
 		return false
 	}

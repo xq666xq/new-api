@@ -17,6 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
+import type { ChannelPolicy } from './channel-policy'
+
 /** How the request body is combined with the endpoint's default probe body. */
 export type BodyMode = 'default' | 'merge' | 'override'
 
@@ -68,6 +70,7 @@ export interface MonitorConfig {
    * probe outcomes. The channel then bypasses the legacy real-traffic auto-ban.
    */
   managed: boolean
+  managedPolicy?: ChannelPolicy
 }
 
 /**
@@ -185,23 +188,6 @@ export interface ManagedPolicySetting {
   errorProbeThreshold: number
   /** Window in seconds within which the error streak must accumulate. */
   errorProbeWindowSeconds: number
-}
-
-/**
- * One row of the channel-recommendation maintenance table. Every channel is
- * listed; `weight` 0 with an empty `blurb` is the default (unmaintained) state.
- * The star rating is not maintained here — it is derived live from recent probe
- * speed when a recommendation list is built for a notification.
- */
-export interface ChannelRecommendationRow {
-  channelId: number
-  channelName: string
-  /** Provider display name, e.g. "OpenAI". */
-  channelType: string
-  /** Recommendation weight; 0 means the channel is not recommended. */
-  weight: number
-  /** Operator blurb, e.g. "廉价渠道，超低倍率！". */
-  blurb: string
 }
 
 /** Request templates an admin can snapshot into a config's headers/body. */

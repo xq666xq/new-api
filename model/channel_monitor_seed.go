@@ -115,7 +115,7 @@ func InitializeMonitorQuestions() error {
 		}
 
 		var storedMarker Option
-		if err := tx.Where("key = ?", monitorQuestionSeedMarkerKey).First(&storedMarker).Error; err != nil {
+		if err := tx.Where(&Option{Key: monitorQuestionSeedMarkerKey}).First(&storedMarker).Error; err != nil {
 			return err
 		}
 		if storedMarker.Value != claimValue {
@@ -155,7 +155,7 @@ func InitializeMonitorQuestions() error {
 		}
 
 		return tx.Model(&Option{}).
-			Where("key = ? AND value = ?", monitorQuestionSeedMarkerKey, claimValue).
+			Where(&Option{Key: monitorQuestionSeedMarkerKey, Value: claimValue}).
 			Update("value", "1").Error
 	})
 }

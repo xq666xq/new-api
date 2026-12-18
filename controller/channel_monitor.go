@@ -541,10 +541,6 @@ func TriggerChannelMonitorNow(c *gin.Context) {
 		common.ApiErrorMsg(c, "监控总开关已关闭，无法触发探测")
 		return
 	}
-	if operation_setting.IsChannelMonitorCurfewActive(time.Now()) {
-		common.ApiErrorMsg(c, "当前处于宵禁时间，暂停探测")
-		return
-	}
 	config, err := model.GetChannelMonitorConfig(request.ChannelId)
 	if err != nil {
 		common.ApiError(c, err)
@@ -556,6 +552,10 @@ func TriggerChannelMonitorNow(c *gin.Context) {
 	}
 	if !config.Enabled {
 		common.ApiErrorMsg(c, "该渠道监控未开启")
+		return
+	}
+	if config.IsCurfewActive(time.Now()) {
+		common.ApiErrorMsg(c, "当前处于宵禁时间，暂停探测")
 		return
 	}
 	affected, err := model.AdvanceChannelMonitorConfigDue(request.ChannelId)
@@ -651,6 +651,7 @@ func GetChannelMonitorList(c *gin.Context) {
 	}
 	configByChannel := make(map[int]*model.ChannelMonitorConfig, len(configs))
 	for _, cfg := range configs {
+		cfg.ManagedPolicy = cfg.PolicySnapshot()
 		configByChannel[cfg.ChannelId] = cfg
 	}
 
@@ -808,6 +809,9 @@ func GetChannelMonitorConfig(c *gin.Context) {
 			config.TemplateId = template.Id
 		}
 	}
+	if config != nil {
+		config.ManagedPolicy = config.PolicySnapshot()
+	}
 	common.ApiSuccess(c, config)
 }
 
@@ -837,24 +841,26 @@ func SaveChannelMonitorConfig(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	cfg.ManagedPolicy = cfg.PolicySnapshot()
 	common.ApiSuccess(c, &cfg)
 }
 
 type channelDetectionConfigRequest struct {
-	Id              int             `json:"id"`
-	ChannelId       int             `json:"channel_id"`
-	Enabled         *bool           `json:"enabled"`
-	Managed         *bool           `json:"managed"`
-	MonitorMode     *string         `json:"monitor_mode"`
-	IntervalSeconds *int            `json:"interval_seconds"`
-	JitterSeconds   *int            `json:"jitter_seconds"`
-	MonitoredModels *[]string       `json:"monitored_models"`
-	EndpointType    string          `json:"endpoint_type"`
-	Stream          bool            `json:"stream"`
-	TemplateId      int             `json:"template_id"`
-	Headers         model.JSONValue `json:"headers"`
-	BodyMode        string          `json:"body_mode"`
-	BodyJson        string          `json:"body_json"`
+	ManagedPolicy   *model.ChannelPolicy `json:"managed_policy"`
+	Id              int                  `json:"id"`
+	ChannelId       int                  `json:"channel_id"`
+	Enabled         *bool                `json:"enabled"`
+	Managed         *bool                `json:"managed"`
+	MonitorMode     *string              `json:"monitor_mode"`
+	IntervalSeconds *int                 `json:"interval_seconds"`
+	JitterSeconds   *int                 `json:"jitter_seconds"`
+	MonitoredModels *[]string            `json:"monitored_models"`
+	EndpointType    string               `json:"endpoint_type"`
+	Stream          bool                 `json:"stream"`
+	TemplateId      int                  `json:"template_id"`
+	Headers         model.JSONValue      `json:"headers"`
+	BodyMode        string               `json:"body_mode"`
+	BodyJson        string               `json:"body_json"`
 }
 
 // DeleteChannelMonitorConfig removes one channel from the monitor list. Because
@@ -915,6 +921,7 @@ func SaveChannelDetectionConfig(c *gin.Context) {
 	if request.Enabled != nil {
 		config.Enabled = *request.Enabled
 	}
+	config.ManagedPolicy = request.ManagedPolicy
 	if request.Managed != nil {
 		config.Managed = *request.Managed
 	}
@@ -964,6 +971,7 @@ func SaveChannelDetectionConfig(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	config.ManagedPolicy = config.PolicySnapshot()
 	common.ApiSuccess(c, config)
 }
 
@@ -1230,13 +1238,6 @@ type channelMonitorSettingUpdateRequest struct {
 	ProbeConcurrency *int `json:"probe_concurrency"`
 }
 
-// validCurfewTime reports whether a string is a well-formed 24-hour "HH:MM" time,
-// the format the scheduler parses to decide the quiet window.
-func validCurfewTime(value string) bool {
-	_, err := time.Parse("15:04", value)
-	return err == nil
-}
-
 // UpdateChannelMonitorSetting persists the global monitor scheduler switch and
 // optional curfew window, updating the live setting through the standard option
 // pipeline.
@@ -1268,7 +1269,7 @@ func UpdateChannelMonitorSetting(c *gin.Context) {
 	// window; an equal start/end has no meaningful duration and is rejected so the
 	// switch can't silently do nothing.
 	if curfewEnabled {
-		if !validCurfewTime(curfewStart) || !validCurfewTime(curfewEnd) {
+		if !operation_setting.ValidCurfewTime(curfewStart) || !operation_setting.ValidCurfewTime(curfewEnd) {
 			common.ApiErrorMsg(c, "宵禁时间格式无效，需为 HH:MM")
 			return
 		}
@@ -1400,42 +1401,4 @@ func UpdateManagedPolicySetting(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, operation_setting.GetManagedPolicySetting())
-}
-
-// GetChannelRecommendations returns one maintenance row per channel, merging each
-// channel's persisted recommendation weight/blurb (or the zero default). The list
-// always covers every channel so a newly added channel appears automatically with
-// weight 0, needing no synchronization.
-func GetChannelRecommendations(c *gin.Context) {
-	rows, err := model.GetChannelRecommendationRows()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, rows)
-}
-
-type channelRecommendationSaveRequest struct {
-	Recommendations []model.ChannelRecommendationRow `json:"recommendations"`
-}
-
-// SaveChannelRecommendations persists the edited recommendation weights/blurbs.
-// Rows reset to the default (weight 0, empty blurb) are dropped by the model layer
-// so the table stays free of no-op rows.
-func SaveChannelRecommendations(c *gin.Context) {
-	var req channelRecommendationSaveRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if err := model.UpsertChannelRecommendations(req.Recommendations); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	rows, err := model.GetChannelRecommendationRows()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, rows)
 }

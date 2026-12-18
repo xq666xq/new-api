@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { type Table } from '@tanstack/react-table'
-import { Power, PowerOff, Tag, Trash2 } from 'lucide-react'
+import type { Table } from '@tanstack/react-table'
+import { Pencil, Power, PowerOff, Tag, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -47,36 +47,36 @@ import {
   handleBatchSetTag,
 } from '../lib'
 import type { Channel } from '../types'
+import { ChannelBatchEditDialog } from './dialogs/channel-batch-edit-dialog'
 
-interface DataTableBulkActionsProps<TData> {
-  table: Table<TData>
+interface DataTableBulkActionsProps {
+  table: Table<Channel>
 }
 
-export function DataTableBulkActions<TData>({
-  table,
-}: DataTableBulkActionsProps<TData>) {
+export function DataTableBulkActions({ table }: DataTableBulkActionsProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [showTagDialog, setShowTagDialog] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [tagValue, setTagValue] = useState('')
   const currentUser = useAuthStore((s) => s.auth.user)
+  const [editing, setEditing] = useState<Channel[] | null>(null)
+  const canEdit = hasPermission(
+    currentUser,
+    ADMIN_PERMISSION_RESOURCES.CHANNEL,
+    ADMIN_PERMISSION_ACTIONS.WRITE
+  )
   const canEditSensitive = hasPermission(
     currentUser,
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
     ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
   )
 
-  const selectedRows = table.getFilteredSelectedRowModel().rows
-  const selectedIds = selectedRows.reduce<number[]>((ids, row) => {
-    const id = (row.original as Channel).id
-
-    if (typeof id === 'number') {
-      ids.push(id)
-    }
-
-    return ids
-  }, [])
+  const selectedChannels = table
+    .getFilteredSelectedRowModel()
+    .flatRows.map((row) => row.original)
+    .filter((channel) => typeof channel.id === 'number')
+  const selectedIds = selectedChannels.map((channel) => channel.id)
 
   const handleClearSelection = () => {
     table.resetRowSelection()
@@ -109,6 +109,25 @@ export function DataTableBulkActions<TData>({
   return (
     <>
       <BulkActionsToolbar table={table} entityName='channel'>
+        {canEdit && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant='outline'
+                  size='sm'
+                  aria-label={t('Batch Edit')}
+                  className='size-8 px-0 sm:w-auto sm:px-3'
+                  onClick={() => setEditing(selectedChannels)}
+                />
+              }
+            >
+              <Pencil aria-hidden='true' />
+              <span className='hidden sm:inline'>{t('Batch Edit')}</span>
+            </TooltipTrigger>
+            <TooltipContent>{t('Batch Edit')}</TooltipContent>
+          </Tooltip>
+        )}
         <Tooltip>
           <TooltipTrigger
             render={
@@ -210,6 +229,18 @@ export function DataTableBulkActions<TData>({
           </TooltipContent>
         </Tooltip>
       </BulkActionsToolbar>
+
+      {editing && canEdit && (
+        <ChannelBatchEditDialog
+          channels={editing}
+          canEditSensitive={canEditSensitive}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null)
+            handleClearSelection()
+          }}
+        />
+      )}
 
       {/* Set Tag Dialog */}
       <Dialog

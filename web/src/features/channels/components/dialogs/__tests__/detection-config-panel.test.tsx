@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
+
 import { afterAll, describe, test } from 'vitest'
 
 const { act, useRef, useState } = await import('react')
@@ -28,7 +29,8 @@ const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { TooltipProvider } = await import('@/components/ui/tooltip')
 const { api } = await import('@/lib/api')
 const { DetectionConfigPanel } = await import('../detection-config-panel')
-type DetectionConfigPanelHandle = import('../detection-config-panel').DetectionConfigPanelHandle
+type DetectionConfigPanelHandle =
+  import('../detection-config-panel').DetectionConfigPanelHandle
 const { ModelMonitoringSwitch } = await import('../model-monitoring-switch')
 
 const i18n = createInstance()
@@ -206,6 +208,51 @@ describe('channel test monitoring configuration', () => {
   afterAll(() => {
     apiClient.get = originalGet
     apiClient.put = originalPut
+  })
+
+  test('restores managed policy overrides, including zero, and resets individual sections', async () => {
+    installApiFixtures({
+      channel_id: 12,
+      managed: true,
+      managed_policy: {
+        speed: { enabled: true, tier_diff_percent: 0 },
+        dingtalk: { enabled: true, has_webhook: true, has_secret: true },
+      },
+    })
+    savedPayload = null
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(<DetectionConfigHarness />))
+      await act(async () => findButton('Managed policy').click())
+      const speed = host.querySelector<HTMLSelectElement>(
+        'select[id$="-speed"]'
+      )
+      assert.ok(speed)
+      assert.equal(speed.value, 'on')
+      assert.equal(
+        host.querySelector<HTMLInputElement>('input[id$="-gap"]')?.value,
+        '0'
+      )
+      assert.equal(
+        host.querySelector<HTMLInputElement>('input[id$="-secret"]')
+          ?.placeholder,
+        'Configured'
+      )
+      await act(async () => {
+        speed.value = 'inherit'
+        speed.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => findButton('Save detection config').click())
+      assert.deepEqual(
+        (savedPayload as Record<string, unknown> | null)?.managed_policy,
+        { dingtalk: { enabled: true, has_webhook: true, has_secret: true } }
+      )
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
   })
 
   test('uses a selected template without exposing its request details', async () => {

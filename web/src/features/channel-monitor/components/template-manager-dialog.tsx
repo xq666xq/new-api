@@ -22,6 +22,8 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
+import { EmptyState } from '@/components/empty-state'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -34,7 +36,10 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import {
@@ -49,6 +54,14 @@ const endpointSelectContentClass = 'w-[460px] max-w-[calc(100vw-2rem)]'
 const endpointSelectItemClass =
   'items-start py-2 [&_[data-slot=select-item-text]]:min-w-0 [&_[data-slot=select-item-text]]:shrink [&_[data-slot=select-item-text]]:whitespace-normal'
 
+const endpoints = new Map(
+  MONITOR_ENDPOINT_OPTIONS.map((option) => [option.value, option])
+)
+
+function endpointLabel(value: string): string {
+  return endpoints.get(value)?.label ?? value
+}
+
 const BODY_MODE_OPTIONS: Array<{ value: BodyMode; label: string }> = [
   { value: 'default', label: 'Default' },
   { value: 'merge', label: 'Merge' },
@@ -56,13 +69,16 @@ const BODY_MODE_OPTIONS: Array<{ value: BodyMode; label: string }> = [
 ]
 
 /** Build a blank template for the "new template" flow. */
-function newTemplate(): MonitorTemplate {
+function newTemplate(selectedEndpoint: string): MonitorTemplate {
+  const endpointType = endpoints.has(selectedEndpoint)
+    ? selectedEndpoint
+    : 'openai'
   return {
     id: 0,
     name: '',
     description: '',
-    endpointType: 'openai',
-    stream: true,
+    endpointType,
+    stream: !STREAM_INCOMPATIBLE_ENDPOINTS.has(endpointType),
     headers: [],
     bodyMode: 'merge',
     bodyJson: '{\n  "max_tokens": 16\n}',
@@ -70,8 +86,20 @@ function newTemplate(): MonitorTemplate {
   }
 }
 
-function endpointLabel(value: string): string {
-  return MONITOR_ENDPOINT_OPTIONS.find((o) => o.value === value)?.label ?? value
+function groupTemplatesByEndpoint(templates: MonitorTemplate[]) {
+  // Keep the same order as the endpoint picker, then include unrecognized types.
+  const groups = new Map<string, MonitorTemplate[]>()
+  for (const value of endpoints.keys()) groups.set(value, [])
+  for (const template of templates) {
+    const group = groups.get(template.endpointType)
+    if (group) group.push(template)
+    else groups.set(template.endpointType, [template])
+  }
+  const tabs = [{ value: '', items: templates }]
+  for (const [value, items] of groups) {
+    if (value && items.length) tabs.push({ value, items })
+  }
+  return tabs
 }
 
 /** One template row in the list view. */
@@ -115,6 +143,7 @@ function TemplateCard({
             variant='ghost'
             size='icon'
             className='text-muted-foreground hover:text-destructive'
+            aria-label={t('Delete')}
             onClick={onDelete}
           >
             <Trash2 className='size-4' />
@@ -252,7 +281,11 @@ function TemplateEditor({
               id='tpl-endpoint'
               className='bg-background w-full min-w-0'
             >
-              <SelectValue className='min-w-0 truncate' />
+              <SelectValue className='min-w-0'>
+                <span className='truncate'>
+                  {t(endpointLabel(draft.endpointType))}
+                </span>
+              </SelectValue>
             </SelectTrigger>
             <SelectContent
               alignItemWithTrigger={false}
@@ -380,11 +413,17 @@ export function TemplateManagerDialog({
   onDeleteTemplate: (id: number) => void
   onApplyTemplate: (tpl: MonitorTemplate) => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [draft, setDraft] = useState<MonitorTemplate | null>(null)
+  const [selectedEndpoint, setSelectedEndpoint] = useState('')
+  const tabs = useMemo(() => groupTemplatesByEndpoint(templates), [templates])
+  const activeTab =
+    tabs.find((tab) => tab.value === selectedEndpoint) ?? tabs[0]
 
   const handleClose = () => {
     setDraft(null)
+    setSelectedEndpoint('')
     onClose()
   }
 
@@ -403,6 +442,7 @@ export function TemplateManagerDialog({
       }
     }
     onSaveTemplate({ ...draft, updatedAt: Math.floor(Date.now() / 1000) })
+    setSelectedEndpoint(activeTab.value ? draft.endpointType : '')
     setDraft(null)
   }
 
@@ -421,6 +461,10 @@ export function TemplateManagerDialog({
             )
       }
       contentClassName={cn('sm:max-w-2xl', draft && 'bg-muted/40')}
+      contentHeight={
+        !draft && templates.length > 3 ? 'min(68dvh, 44rem)' : 'auto'
+      }
+      bodyClassName={draft ? undefined : 'flex max-h-full flex-col'}
       footer={
         draft ? undefined : (
           <Button type='button' variant='outline' onClick={handleClose}>
@@ -437,25 +481,60 @@ export function TemplateManagerDialog({
           onSave={handleSaveDraft}
         />
       ) : (
-        <div className='space-y-3'>
-          <div className='flex justify-end'>
+        <Tabs
+          value={activeTab.value}
+          onValueChange={setSelectedEndpoint}
+          className='min-h-0 flex-1 gap-3'
+        >
+          <div className='flex shrink-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between'>
+            <TabsList
+              aria-label={t('Endpoint Type')}
+              className='max-h-[30dvh] max-w-full min-w-0 flex-wrap justify-start overflow-y-auto group-data-horizontal/tabs:h-auto'
+            >
+              {tabs.map(({ value, items }) => {
+                const path = endpoints.get(value)?.path
+                const label = value ? t(endpointLabel(value)) : t('All')
+                return (
+                  <TabsTrigger
+                    key={value}
+                    value={value}
+                    title={label}
+                    className='h-7 max-w-full flex-none px-2'
+                  >
+                    <span className='truncate'>
+                      {path ? label.replace(` (${path})`, '') : label}
+                    </span>{' '}
+                    <Badge variant='outline' className='px-1.5 tabular-nums'>
+                      {formatNumber(items.length, locale)}
+                    </Badge>
+                  </TabsTrigger>
+                )
+              })}
+            </TabsList>
             <Button
               type='button'
               variant='outline'
               size='sm'
-              onClick={() => setDraft(newTemplate())}
+              className='shrink-0 self-end sm:mt-1 sm:self-start'
+              onClick={() => setDraft(newTemplate(activeTab.value))}
             >
               <Plus data-icon='inline-start' className='size-3.5' />
               {t('New template')}
             </Button>
           </div>
-          {templates.length === 0 ? (
-            <p className='text-muted-foreground py-8 text-center text-sm'>
-              {t('No templates yet. Create one to get started.')}
-            </p>
-          ) : (
-            <div className='space-y-3'>
-              {templates.map((tpl) => (
+          <TabsContent
+            key={activeTab.value}
+            value={activeTab.value}
+            className='min-h-0 overflow-y-auto overscroll-contain'
+          >
+            <div className='flex flex-col gap-3'>
+              {activeTab.items.length === 0 && (
+                <EmptyState
+                  title={t('No templates yet. Create one to get started.')}
+                  className='min-h-40'
+                />
+              )}
+              {activeTab.items.map((tpl) => (
                 <TemplateCard
                   key={tpl.id}
                   tpl={tpl}
@@ -466,8 +545,8 @@ export function TemplateManagerDialog({
                 />
               ))}
             </div>
-          )}
-        </div>
+          </TabsContent>
+        </Tabs>
       )}
     </Dialog>
   )

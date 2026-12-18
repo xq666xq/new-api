@@ -26,6 +26,7 @@ export type VerificationMethod =
   | 'session'
 export type SecurityProofScope =
   | 'channel.key.read'
+  | 'channel.batch.write'
   | 'passkey.register'
   | 'passkey.delete'
   | '2fa.setup'
@@ -51,6 +52,7 @@ export type SecurityProofScope =
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 export type VerificationOperation =
+  | { scope: 'channel.batch.write'; context: { revision: string } }
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {
       scope: 'account.binding.bind'
@@ -92,6 +94,7 @@ export type VerificationOperation =
       scope: Exclude<
         SecurityProofScope,
         | 'channel.key.read'
+        | 'channel.batch.write'
         | 'account.binding.bind'
         | 'account.binding.unbind'
         | 'access_token.generate'

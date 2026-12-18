@@ -1,3 +1,22 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+
 package model
 
 import (
@@ -26,7 +45,7 @@ func newChannelMonitorTestDB(t *testing.T) *gorm.DB {
 	DB, LOG_DB = db, db
 	require.NoError(t, db.AutoMigrate(
 		&Channel{}, &Ability{}, &ChannelMonitorConfig{}, &ChannelMonitorResult{},
-		&ChannelManagedState{}, &ChannelRecommendation{}, &MonitorQuestion{}, &Option{}, &Log{},
+		&ChannelManagedState{}, &MonitorQuestion{}, &Option{}, &Log{},
 	))
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
@@ -90,6 +109,27 @@ func TestChannelStatusRowsUseMonitoredModelsRegardlessChannelSwitch(t *testing.T
 	require.Len(t, details, 2)
 	assert.GreaterOrEqual(t, details[0].CheckedAt, details[1].CheckedAt)
 	assert.Equal(t, "Explain HTTP 404 briefly.", details[1].QuestionContent)
+}
+
+func TestChannelStatusRowsOrderByChannelThenModel(t *testing.T) {
+	db := newChannelMonitorTestDB(t)
+	channels := []Channel{
+		{Name: "second by name", Models: "model-z,model-b"},
+		{Name: "first by name", Models: "model-a"},
+	}
+	require.NoError(t, db.Create(&channels).Error)
+	for _, channel := range []Channel{channels[1], channels[0]} {
+		config := ChannelMonitorConfig{ChannelId: channel.Id, Enabled: true}
+		require.NoError(t, config.SetMonitoredModels(channel.GetModels()))
+		require.NoError(t, db.Create(&config).Error)
+	}
+
+	rows, err := GetChannelStatusRows("1h", time.Unix(1_800_000_000, 0))
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	assert.Equal(t, "model-b", rows[0].Model)
+	assert.Equal(t, "model-z", rows[1].Model)
+	assert.Equal(t, "model-a", rows[2].Model)
 }
 
 func TestMonitorQuestionCRUDPreservesNormalizedContent(t *testing.T) {

@@ -29,11 +29,9 @@ import {
   ClipboardPaste,
   Loader2,
   Server,
-  Sparkles,
   Trash2,
   Copy,
   FileText,
-  Eraser,
   Eye,
   RefreshCw,
   Code,
@@ -105,9 +103,9 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { channelStatusQueryKeys } from '@/features/channel-status/query-keys'
 import { ProxyPoolSelect } from '@/features/proxy-pool/components/proxy-pool-select'
-import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
 import { fromRequestPluginConfigDraft } from '@/features/task-plugins/lib/request-plugins'
@@ -134,17 +132,14 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
-  getAllModels,
   getChannel,
   getChannelDefaultBaseURLs,
   getGroups,
-  getPrefillGroups,
   getTaskPluginOptions,
   refreshCodexCredential,
 } from '../../api'
 import {
   ADD_MODE_OPTIONS,
-  CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_STATUS_LABELS,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
@@ -154,17 +149,16 @@ import {
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_WARNINGS,
   ERROR_MESSAGES,
-  FIELD_PASSTHROUGH_TYPES,
   FIELD_DESCRIPTIONS,
   FIELD_PLACEHOLDERS,
   MODEL_FETCHABLE_TYPES,
-  OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../../constants'
 import { useChannelKeyDisclosure } from '../../hooks/use-channel-key-disclosure'
 import {
   useChannelModelDiscovery,
   type ChannelModelDiscoveryRequest,
 } from '../../hooks/use-channel-model-discovery'
+import { useChannelModelPresets } from '../../hooks/use-channel-model-presets'
 import { useChannelMutateForm } from '../../hooks/use-channel-mutate-form'
 import {
   REDIRECT_PANEL_MIN_VIEWPORT,
@@ -188,10 +182,14 @@ import {
   extractMappingSourceModels,
   hasModelConfigChanged,
   findMissingModelsInMapping,
+  getModelMappingGuardrail,
+  modelOptionsWithRedirects,
   validateModelMappingJson,
 } from '../../lib'
 import {
   getChannelConfigurationSection,
+  getPassthroughKeys,
+  getPassthroughLabels,
   getChannelConfigurationState,
   type ChannelConfigurationStatus,
   type ChannelConfigurationSection,
@@ -238,6 +236,8 @@ import {
   ModelMappingEditor,
   type ModelMappingDraftRequest,
 } from '../model-mapping-editor'
+import { ModelMappingLink, ModelMappingNotice } from '../model-mapping-notice'
+import { ModelQuickActions } from '../model-quick-actions'
 import { ModelRedirectPanel } from '../model-redirect-panel'
 import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
@@ -263,21 +263,6 @@ type ChannelMutateDrawerProps = {
   onOpenChange: (open: boolean) => void
   currentRow?: Channel | null
 }
-
-type ModelMappingGuardrail = {
-  invalidJson: boolean
-  entries: Array<{ source: string; target: string }>
-  missingSourceModels: string[]
-  exposedTargetModels: string[]
-}
-
-// Helper functions
-const createEmptyModelMappingGuardrail = (): ModelMappingGuardrail => ({
-  invalidJson: false,
-  entries: [],
-  missingSourceModels: [],
-  exposedTargetModels: [],
-})
 
 // Mappings already reflected in the model list count as synced, so the
 // redirect sync only reverts changes it made for the channel being edited.
@@ -307,9 +292,6 @@ const getModelMappingSyncBaseline = (
   }
   return { aliases, targets }
 }
-
-const formatModelNames = (models: string[]): string =>
-  models.map((model) => `"${model}"`).join(', ')
 
 const MODEL_MAPPING_PREVIEW_FALLBACK: Array<{
   source: string
@@ -609,20 +591,8 @@ export function ChannelMutateDrawer({
     enabled: open && !showProviderPicker,
   })
 
-  // Fetch all available models
-  const { data: allModelsData } = useQuery({
-    queryKey: ['channel_models'],
-    queryFn: async () => requireServerSuccess(await getAllModels()),
-    enabled: open && !showProviderPicker,
-  })
-
-  // Fetch prefill model groups
-  const { data: prefillGroupsData } = useQuery({
-    queryKey: ['prefill_groups', 'model'],
-    queryFn: async () => requireServerSuccess(await getPrefillGroups('model')),
-    enabled: open && !showProviderPicker,
-  })
-
+  const modelPresets = useChannelModelPresets(open && !showProviderPicker)
+  const allModelsList = modelPresets.models
   const { copyToClipboard } = useCopyToClipboard()
 
   const { channelKey, isChannelKeyLoading, handleRevealKey, verification } =
@@ -779,30 +749,6 @@ export function ChannelMutateDrawer({
     hiddenAdvancedCustomRouteTypeCount > 0
       ? advancedCustomStats.routeTypeLabels.join(', ')
       : undefined
-
-  // Get all models list
-  const allModelsList = useMemo(
-    () => allModelsData?.data?.map((model) => model.id).filter(Boolean) || [],
-    [allModelsData]
-  )
-
-  // Get basic models for the current channel type
-  const basicModels = useMemo(() => {
-    if (!allModelsList.length) return []
-    // Filter models based on common patterns for specific types
-    if (currentType === 1) {
-      return allModelsList.filter(
-        (model) => model.startsWith('gpt-') || model.startsWith('text-')
-      )
-    }
-    return allModelsList
-  }, [allModelsList, currentType])
-
-  // Get prefill groups
-  const prefillGroups = useMemo(
-    () => prefillGroupsData?.data || [],
-    [prefillGroupsData]
-  )
 
   // Transform groups to multi-select options
   const groupOptions = useMemo(() => {
@@ -1002,65 +948,10 @@ export function ChannelMutateDrawer({
     [currentModelMapping]
   )
 
-  const modelMappingGuardrail = useMemo<ModelMappingGuardrail>(() => {
-    if (!currentModelMapping?.trim()) {
-      return createEmptyModelMappingGuardrail()
-    }
-
-    try {
-      const parsed = JSON.parse(currentModelMapping)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { ...createEmptyModelMappingGuardrail(), invalidJson: true }
-      }
-
-      const entries = Object.entries(parsed).reduce<
-        Array<{ source: string; target: string }>
-      >((acc, [rawSource, rawTarget]) => {
-        const source = String(rawSource).trim()
-        const target = String(rawTarget ?? '').trim()
-
-        if (!source || !target) {
-          return acc
-        }
-
-        acc.push({ source, target })
-        return acc
-      }, [])
-
-      const missingSourceModels = [
-        ...new Set(
-          entries
-            .filter(
-              (entry) =>
-                Boolean(entry.source) &&
-                !currentModelsArray.includes(entry.source)
-            )
-            .map((entry) => entry.source)
-        ),
-      ]
-
-      const exposedTargetModels = [
-        ...new Set(
-          entries
-            .filter(
-              (entry) =>
-                Boolean(entry.target) &&
-                currentModelsArray.includes(entry.target)
-            )
-            .map((entry) => entry.target)
-        ),
-      ]
-
-      return {
-        invalidJson: false,
-        entries,
-        missingSourceModels,
-        exposedTargetModels,
-      }
-    } catch {
-      return { ...createEmptyModelMappingGuardrail(), invalidJson: true }
-    }
-  }, [currentModelMapping, currentModelsArray])
+  const modelMappingGuardrail = useMemo(
+    () => getModelMappingGuardrail(currentModelMapping, currentModelsArray),
+    [currentModelMapping, currentModelsArray]
+  )
 
   const mappingPreviewPairs =
     modelMappingGuardrail.entries.length > 0
@@ -1082,24 +973,16 @@ export function ChannelMutateDrawer({
   // Transform models to multi-select options. Redirected models carry their
   // upstream target as a hint so the picker shows which names are aliases.
   const modelOptions = useMemo(() => {
-    const targetBySource = new Map(
-      modelMappingGuardrail.entries.map((entry) => [entry.source, entry.target])
-    )
     const allModels = new Set([
       ...allModelsList,
       ...currentModelsArray,
       ...pluginExtensions.flatMap((plugin) => plugin.models),
     ])
-    return [...allModels].map((model) => {
-      const target = targetBySource.get(model)
-      return {
-        value: model,
-        label: model,
-        hint: target
-          ? t('Redirects to {{model}}', { model: target })
-          : undefined,
-      }
-    })
+    return modelOptionsWithRedirects(
+      allModels,
+      modelMappingGuardrail.entries,
+      t
+    )
   }, [
     allModelsList,
     currentModelsArray,
@@ -1293,18 +1176,6 @@ export function ChannelMutateDrawer({
     }
   }, [channelId, queryClient, t])
 
-  // Unified function to update models
-  const updateModels = useCallback(
-    (newModels: string[], merge: boolean = false) => {
-      const finalModels = merge
-        ? formatModelsArray([...currentModelsArray, ...newModels])
-        : formatModelsArray(newModels)
-      form.setValue('models', finalModels)
-      return newModels.length
-    },
-    [currentModelsArray, form]
-  )
-
   // Ordinary edits use the saved channel. Advanced Custom retains its existing
   // preview path, which reuses the saved credential on the server.
   const previewModels =
@@ -1399,58 +1270,6 @@ export function ChannelMutateDrawer({
     t,
     fetchDiscoveredModels,
   ])
-
-  // Handle model operations
-  const handleFillRelatedModels = useCallback(() => {
-    if (!basicModels.length) {
-      toast.info(t('No related models available for this channel type'))
-      return
-    }
-    updateModels(basicModels)
-    toast.success(
-      t('Filled {{count}} related model(s)', { count: basicModels.length })
-    )
-  }, [basicModels, updateModels, t])
-
-  const handleClearModels = useCallback(() => {
-    form.setValue('models', '')
-    toast.success(t('Cleared all models'))
-  }, [form, t])
-
-  const handleCopyModels = useCallback(async () => {
-    const models = form.getValues('models')
-    if (!models?.trim()) {
-      toast.info(t('No models to copy'))
-      return
-    }
-    await copyToClipboard(models)
-  }, [form, copyToClipboard, t])
-
-  // Handle adding prefill group models
-  const handleAddPrefillGroup = useCallback(
-    (group: { id: number; name: string; items: string | string[] }) => {
-      try {
-        const items = Array.isArray(group.items)
-          ? group.items
-          : JSON.parse(group.items)
-
-        if (!Array.isArray(items)) {
-          throw new Error('Invalid items format')
-        }
-
-        const count = updateModels(items, true)
-        toast.success(
-          t('Added {{count}} models from "{{name}}"', {
-            count,
-            name: group.name,
-          })
-        )
-      } catch {
-        toast.error(t('Failed to parse group items'))
-      }
-    },
-    [updateModels, t]
-  )
 
   // Handle model selection change from MultiSelect
   const handleModelsChange = useCallback(
@@ -2001,7 +1820,10 @@ export function ChannelMutateDrawer({
             <FormItem>
               <FormLabel>{t('Proxy Address')}</FormLabel>
               <FormControl>
-                <Input placeholder={t('socks5://user:pass@host:port')} {...field} />
+                <Input
+                  placeholder={t('socks5://user:pass@host:port')}
+                  {...field}
+                />
               </FormControl>
               <FormDescription>
                 {t(
@@ -2713,44 +2535,13 @@ export function ChannelMutateDrawer({
                 </AlertDescription>
               </Alert>
             )}
-            {modelMappingGuardrail.missingSourceModels.length > 0 && (
-              <Alert className='border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-50'>
-                <AlertDescription className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-                  <span>
-                    {t('Add')}{' '}
-                    {formatModelNames(
-                      modelMappingGuardrail.missingSourceModels
-                    )}{' '}
-                    {t(
-                      'to the Models list so users can use them before the mapping sends traffic upstream.'
-                    )}
-                  </span>
-                  <div className='flex shrink-0 flex-wrap gap-2'>
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='sm'
-                      onClick={() => {
-                        updateModels([
-                          ...currentModelsArray,
-                          ...modelMappingGuardrail.missingSourceModels,
-                        ])
-                      }}
-                    >
-                      {t('Add missing models')}
-                    </Button>
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='sm'
-                      onClick={() => setConfigurationSection('connection')}
-                    >
-                      {t('View models')}
-                    </Button>
-                  </div>
-                </AlertDescription>
-              </Alert>
-            )}
+            <ModelMappingNotice
+              field='model_mapping'
+              guardrail={modelMappingGuardrail}
+              models={currentModelsArray}
+              onUpdateModels={handleModelsChange}
+              onView={() => setConfigurationSection('connection')}
+            />
             <FormMessage />
           </FormItem>
         )}
@@ -3108,12 +2899,32 @@ export function ChannelMutateDrawer({
     </div>
   )
 
-  // A plugin channel without relay routes relays no client fields.
-  const fieldPassthroughSupported =
-    FIELD_PASSTHROUGH_TYPES.has(currentType) &&
-    (currentType !== CHANNEL_TYPE_TASK_PLUGIN ||
-      boundTaskPlugin?.provider === true)
-  const fieldPassthroughFields = fieldPassthroughSupported && (
+  const passthroughKeys = getPassthroughKeys(
+    currentType,
+    boundTaskPlugin?.provider
+  )
+  const passthroughLabels = getPassthroughLabels(t, currentType)
+  const passthroughDescriptions = {
+    allow_service_tier: t('Pass through the service_tier field'),
+    disable_store: t('When enabled, the store field will be blocked'),
+    allow_safety_identifier: t('Pass through the safety_identifier field'),
+    allow_include_obfuscation: t(
+      'Pass through the include field for usage obfuscation'
+    ),
+    allow_inference_geo:
+      currentType === 14
+        ? t(
+            'Pass through the inference_geo field for Claude data residency region control'
+          )
+        : t('Pass through the inference_geo field for geographic routing'),
+    allow_speed: t(
+      'Pass through the speed field for Claude inference speed mode control'
+    ),
+    claude_beta_query: t(
+      'Pass through the anthropic-beta header for beta features'
+    ),
+  }
+  const fieldPassthroughFields = passthroughKeys.length > 0 && (
     <div
       role='group'
       aria-label={t('Field passthrough controls')}
@@ -3130,219 +2941,32 @@ export function ChannelMutateDrawer({
       />
       <fieldset disabled={sensitiveLocked} className='disabled:opacity-60'>
         <div className='divide-border space-y-0 divide-y border-y'>
-          <FormField
-            control={form.control}
-            name='allow_service_tier'
-            render={({ field }) => (
-              <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                <div className='space-y-0.5'>
-                  <FormLabel className='text-sm'>
-                    {t('Allow service_tier passthrough')}
-                  </FormLabel>
-                  <FormDescription>
-                    {t('Pass through the service_tier field')}
-                  </FormDescription>
-                </div>
-                <FormControl>
-                  <Switch
-                    disabled={sensitiveLocked}
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                  />
-                </FormControl>
-              </FormItem>
-            )}
-          />
-
-          {OPENAI_FIELD_PASSTHROUGH_TYPES.has(currentType) && (
-            <>
-              <FormField
-                control={form.control}
-                name='disable_store'
-                render={({ field }) => (
-                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                    <div className='space-y-0.5'>
-                      <FormLabel className='text-sm'>
-                        {t('Disable store passthrough')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t('When enabled, the store field will be blocked')}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        disabled={sensitiveLocked}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='allow_safety_identifier'
-                render={({ field }) => (
-                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                    <div className='space-y-0.5'>
-                      <FormLabel className='text-sm'>
-                        {t('Allow safety_identifier passthrough')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t('Pass through the safety_identifier field')}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        disabled={sensitiveLocked}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='allow_include_obfuscation'
-                render={({ field }) => (
-                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                    <div className='space-y-0.5'>
-                      <FormLabel className='text-sm'>
-                        {t('Allow include usage obfuscation passthrough')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Pass through the include field for usage obfuscation'
-                        )}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        disabled={sensitiveLocked}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='allow_inference_geo'
-                render={({ field }) => (
-                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                    <div className='space-y-0.5'>
-                      <FormLabel className='text-sm'>
-                        {t('Allow inference geography passthrough')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Pass through the inference_geo field for geographic routing'
-                        )}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        disabled={sensitiveLocked}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-            </>
-          )}
-
-          {CLAUDE_FIELD_PASSTHROUGH_TYPES.has(currentType) && (
-            <>
-              {currentType === 14 && (
-                <FormField
-                  control={form.control}
-                  name='allow_inference_geo'
-                  render={({ field }) => (
-                    <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                      <div className='space-y-0.5'>
-                        <FormLabel className='text-sm'>
-                          {t('Allow inference_geo passthrough')}
-                        </FormLabel>
-                        <FormDescription>
-                          {t(
-                            'Pass through the inference_geo field for Claude data residency region control'
-                          )}
-                        </FormDescription>
-                      </div>
-                      <FormControl>
-                        <Switch
-                          disabled={sensitiveLocked}
-                          checked={field.value}
-                          onCheckedChange={field.onChange}
-                        />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
+          {passthroughKeys.map((key) => (
+            <FormField
+              key={key}
+              control={form.control}
+              name={key}
+              render={({ field }) => (
+                <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                  <div className='space-y-0.5'>
+                    <FormLabel className='text-sm'>
+                      {passthroughLabels[key]}
+                    </FormLabel>
+                    <FormDescription>
+                      {passthroughDescriptions[key]}
+                    </FormDescription>
+                  </div>
+                  <FormControl>
+                    <Switch
+                      disabled={sensitiveLocked}
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </FormItem>
               )}
-
-              <FormField
-                control={form.control}
-                name='allow_speed'
-                render={({ field }) => (
-                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                    <div className='space-y-0.5'>
-                      <FormLabel className='text-sm'>
-                        {t('Allow speed passthrough')}
-                      </FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Pass through the speed field for Claude inference speed mode control'
-                        )}
-                      </FormDescription>
-                    </div>
-                    <FormControl>
-                      <Switch
-                        disabled={sensitiveLocked}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-
-              {currentType === 14 && (
-                <FormField
-                  control={form.control}
-                  name='claude_beta_query'
-                  render={({ field }) => (
-                    <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                      <div className='space-y-0.5'>
-                        <FormLabel className='text-sm'>
-                          {t('Allow Claude beta query passthrough')}
-                        </FormLabel>
-                        <FormDescription>
-                          {t(
-                            'Pass through the anthropic-beta header for beta features'
-                          )}
-                        </FormDescription>
-                      </div>
-                      <FormControl>
-                        <Switch
-                          disabled={sensitiveLocked}
-                          checked={field.value}
-                          onCheckedChange={field.onChange}
-                        />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-              )}
-            </>
-          )}
+            />
+          ))}
         </div>
       </fieldset>
     </div>
@@ -3429,27 +3053,10 @@ export function ChannelMutateDrawer({
                       copyChipOnClick
                     />
                   </FormControl>
-                  <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
-                    <Route className='size-3.5 shrink-0' aria-hidden='true' />
-                    {mappingCount > 0 && (
-                      <span>
-                        {t('{{count}} model(s) redirected', {
-                          count: mappingCount,
-                        })}
-                      </span>
-                    )}
-                    <Button
-                      type='button'
-                      variant='link'
-                      size='sm'
-                      className='h-auto p-0 text-xs'
-                      onClick={() => setConfigurationSection('routing')}
-                    >
-                      {mappingCount > 0
-                        ? t('Edit mapping')
-                        : t('Set up model redirects')}
-                    </Button>
-                  </div>
+                  <ModelMappingLink
+                    count={mappingCount}
+                    onView={() => setConfigurationSection('routing')}
+                  />
                   {canBindTaskPlugin &&
                     canHavePluginExtensions &&
                     !showProviderPicker && (
@@ -3478,48 +3085,13 @@ export function ChannelMutateDrawer({
                         />
                       </>
                     )}
-                  {modelMappingGuardrail.exposedTargetModels.length > 0 && (
-                    <Alert className='border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-50'>
-                      <AlertDescription className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-                        <span>
-                          {t('The mapped upstream model(s)')}{' '}
-                          {formatModelNames(
-                            modelMappingGuardrail.exposedTargetModels
-                          )}{' '}
-                          {t(
-                            'are also listed here. Remove them from Models to keep the `/v1/models` response user-friendly and hide vendor-specific names.'
-                          )}
-                        </span>
-                        <div className='flex shrink-0 flex-wrap gap-2'>
-                          <Button
-                            type='button'
-                            variant='outline'
-                            size='sm'
-                            onClick={() => {
-                              const hiddenTargets = new Set(
-                                modelMappingGuardrail.exposedTargetModels
-                              )
-                              updateModels(
-                                currentModelsArray.filter(
-                                  (model) => !hiddenTargets.has(model)
-                                )
-                              )
-                            }}
-                          >
-                            {t('Remove mapped targets')}
-                          </Button>
-                          <Button
-                            type='button'
-                            variant='ghost'
-                            size='sm'
-                            onClick={() => setConfigurationSection('routing')}
-                          >
-                            {t('View mapping')}
-                          </Button>
-                        </div>
-                      </AlertDescription>
-                    </Alert>
-                  )}
+                  <ModelMappingNotice
+                    field='models'
+                    guardrail={modelMappingGuardrail}
+                    models={currentModelsArray}
+                    onUpdateModels={handleModelsChange}
+                    onView={() => setConfigurationSection('routing')}
+                  />
                   <FormMessage />
                 </FormItem>
               )}
@@ -3661,87 +3233,15 @@ export function ChannelMutateDrawer({
 
             <Separator className='my-4' />
 
-            <div className='space-y-3'>
-              <div>
-                <p className='text-sm font-medium'>{t('Quick actions')}</p>
-                <p className='text-muted-foreground text-xs'>
-                  {t(
-                    'Use presets or upstream discovery to populate the model list faster.'
-                  )}
-                </p>
-              </div>
-              <div className='flex flex-wrap gap-2'>
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  onClick={handleFillRelatedModels}
-                  disabled={!basicModels.length}
-                >
-                  <FileText className='mr-2 h-4 w-4' aria-hidden='true' />
-                  {t('Fill Related Models')}
-                </Button>
-                {modelFetchable && (
-                  <>
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='sm'
-                      onClick={handleFetchModels}
-                      disabled={
-                        !canDiscoverModels || discovery.status === 'loading'
-                      }
-                    >
-                      <Sparkles className='mr-2 h-4 w-4' aria-hidden='true' />
-                      {t('Fetch from Upstream')}
-                    </Button>
-                    {!canDiscoverModels && (
-                      <span className='text-muted-foreground basis-full text-xs'>
-                        {t('No permission to perform this action')}
-                      </span>
-                    )}
-                  </>
-                )}
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  onClick={handleCopyModels}
-                  disabled={currentModelsArray.length === 0}
-                >
-                  <Copy className='mr-2 h-4 w-4' aria-hidden='true' />
-                  {t('Copy All')}
-                </Button>
-                <Button
-                  type='button'
-                  variant='ghost'
-                  size='sm'
-                  onClick={handleClearModels}
-                  disabled={currentModelsArray.length === 0}
-                >
-                  <Eraser className='mr-2 h-4 w-4' aria-hidden='true' />
-                  {t('Clear All')}
-                </Button>
-              </div>
-              {prefillGroups.length > 0 && (
-                <div className='flex flex-wrap items-center gap-2'>
-                  <span className='text-muted-foreground text-xs'>
-                    {t('Preset groups')}:
-                  </span>
-                  {prefillGroups.map((group) => (
-                    <Button
-                      key={group.id}
-                      type='button'
-                      variant='secondary'
-                      size='sm'
-                      onClick={() => handleAddPrefillGroup(group)}
-                    >
-                      {group.name}
-                    </Button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <ModelQuickActions
+              presets={modelPresets}
+              channelType={currentType}
+              models={currentModelsArray}
+              onChange={handleModelsChange}
+              onFetch={modelFetchable ? handleFetchModels : undefined}
+              canFetch={canDiscoverModels}
+              fetching={discovery.status === 'loading'}
+            />
           </div>
 
           <div className='border-border/60 rounded-lg border p-4'>

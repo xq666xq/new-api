@@ -38,6 +38,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 
+import { applyChannelPolicy, channelPolicyError } from '../channel-policy'
 import {
   MONITOR_ENDPOINT_OPTIONS,
   STREAM_INCOMPATIBLE_ENDPOINTS,
@@ -49,6 +50,7 @@ import type {
   MonitorConfig,
   MonitorTemplate,
 } from '../types'
+import { ChannelPolicyFields } from './channel-policy-fields'
 import { CustomHeadersEditor } from './custom-headers-editor'
 
 const endpointSelectContentClass = 'w-[460px] max-w-[calc(100vw-2rem)]'
@@ -159,6 +161,11 @@ function MonitorConfigDialogInner({
   }
 
   const handleSave = () => {
+    const error = channelPolicyError(config.managedPolicy)
+    if (error) {
+      toast.error(t(error))
+      return
+    }
     if (config.bodyMode !== 'default' && config.bodyJson.trim()) {
       try {
         JSON.parse(config.bodyJson)
@@ -168,7 +175,6 @@ function MonitorConfigDialogInner({
       }
     }
     onSave({ ...config, stream: effectiveStream })
-    onClose()
   }
 
   const matchedTemplate = templates.find(
@@ -396,6 +402,15 @@ function MonitorConfigDialogInner({
           </div>
         </div>
 
+        <ChannelPolicyFields
+          value={config.managedPolicy}
+          onChange={(change) =>
+            patch({
+              managedPolicy: applyChannelPolicy(config.managedPolicy, change),
+            })
+          }
+        />
+
         {/* Monitored models: click a name to include or exclude it. Chips stay
             compact so a channel with many models still fits without scrolling. */}
         <div className='space-y-2'>
@@ -510,7 +525,9 @@ function MonitorConfigDialogInner({
                     id='monitor-template'
                     className='w-full min-w-0'
                   >
-                    <SelectValue placeholder={t('No template')} />
+                    <SelectValue className='min-w-0 truncate'>
+                      {matchedTemplate?.name ?? t('No template')}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>

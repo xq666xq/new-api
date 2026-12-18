@@ -678,17 +678,18 @@ test('the page header provides the single sorting control without an ID switch',
   ).not.toBeInTheDocument()
 })
 
-test('the header places reorder before batch mode while shared display controls stay in the table toolbar', async () => {
+test('the header tabs from batch to tag to drag mode while display controls stay in the table toolbar', async () => {
   await mount('card', false)
   const user = userEvent.setup()
   const header = within(screen.getByRole('banner'))
   const toolbar = within(screen.getByRole('region', { name: 'Channels' }))
-  const reorder = header.getByRole('button', { name: 'Drag mode' })
-  reorder.focus()
+  header.getByRole('switch', { name: 'Batch Operations' }).focus()
+  await user.tab()
+  expect(header.getByRole('switch', { name: 'Tag Mode' })).toHaveFocus()
+  await user.tab()
+  expect(header.getByRole('button', { name: 'Drag mode' })).toHaveFocus()
   await user.tab()
   expect(header.getByRole('button', { name: 'Drag mode help' })).toHaveFocus()
-  await user.tab()
-  expect(header.getByRole('switch', { name: 'Batch Operations' })).toHaveFocus()
   expect(
     toolbar.queryByRole('button', { name: 'Drag mode' })
   ).not.toBeInTheDocument()

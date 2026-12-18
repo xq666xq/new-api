@@ -57,6 +57,10 @@ type ModelMappingEditorProps = {
   value: string
   onChange: (value: string) => void
   disabled?: boolean
+  /** The enclosing batch table provides the direction hint and empty state. */
+  compact?: boolean
+  /** Prevent a half-filled row from becoming a deletion in a batch update. */
+  requireComplete?: boolean
   sourceModelOptions?: string[]
   targetModelOptions?: string[]
   /** Shows the batch button; the caller owns the batch dialog. */
@@ -107,7 +111,7 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
   const [jsonError, setJsonError] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
   const nextRowIdRef = useRef(0)
-  const lastEmittedRef = useRef(props.value)
+  const lastEmittedRef = useRef<string | null>(null)
   const pendingRowFocusRef = useRef<{
     rowId: string
     field: MappingField
@@ -197,13 +201,17 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
   }
 
   const syncExternalValue = useEffectEvent(() => {
+    // Echoes from a controlled parent must not replace partially typed rows.
+    if (props.value === lastEmittedRef.current) return
     lastEmittedRef.current = props.value
     setJsonValue(props.value)
-    parseJsonToRows(props.value)
+    setFilter('')
+    setRows([])
+    if (!parseJsonToRows(props.value)) setMode('json')
   })
 
   const commit = () => {
-    props.onCommit?.(lastEmittedRef.current)
+    props.onCommit?.(lastEmittedRef.current ?? props.value)
   }
 
   // Only replace the draft when the external value changes, not on language changes.
@@ -268,9 +276,9 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     if (updatedRows.length === 0) {
       return ''
     }
-    const obj: Record<string, string> = {}
+    const obj: Record<string, string> = Object.create(null)
     updatedRows.forEach((row) => {
-      if (row.from.trim()) {
+      if (row.from.trim() || (props.requireComplete && row.to.trim())) {
         obj[row.from.trim()] = row.to.trim()
       }
     })
@@ -289,7 +297,12 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     }
 
     const json = convertRowsToJson(updatedRows)
-    setJsonError(null)
+    const incomplete =
+      props.requireComplete &&
+      updatedRows.some(
+        (row) => Boolean(row.from.trim()) !== Boolean(row.to.trim())
+      )
+    setJsonError(incomplete ? t('Model name cannot be empty') : null)
     setJsonValue(json)
     lastEmittedRef.current = json
     props.onChange(json)
@@ -302,7 +315,8 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
       to: '',
     }
     pendingRowFocusRef.current = { rowId: newRow.id, field: 'from' }
-    syncRows([...rows, newRow])
+    setFilter('')
+    setRows([...rows, newRow])
   }
 
   const handleDeleteRow = (id: string) => {
@@ -343,19 +357,10 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
 
   const handleModeChange = (nextMode: string) => {
     if (nextMode !== 'visual' && nextMode !== 'json') return
-    if (nextMode === 'json') {
-      const duplicates = getDuplicateSources(rows)
-      if (duplicates.length === 0) {
-        const json = convertRowsToJson(rows)
-        setJsonValue(json)
-        lastEmittedRef.current = json
-        props.onChange(json)
-      }
-      setMode('json')
-      return
-    }
-    parseJsonToRows(jsonValue)
-    setMode('visual')
+    // Switching views is read-only. Keep invalid JSON and duplicates editable
+    // in the view that can represent them without losing the user's input.
+    if (jsonError) return
+    setMode(nextMode)
   }
 
   const filterKeyword = filter.trim().toLowerCase()
@@ -379,14 +384,24 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
         if (!event.currentTarget.contains(event.relatedTarget)) commit()
       }}
     >
-      <Tabs value={mode} onValueChange={handleModeChange} className='space-y-2'>
+      <Tabs
+        value={mode}
+        onValueChange={handleModeChange}
+        className={props.compact ? 'gap-2' : 'space-y-2'}
+      >
         <div className='flex flex-wrap items-center justify-between gap-3'>
           <TabsList>
-            <TabsTrigger value='visual'>
+            <TabsTrigger
+              value='visual'
+              disabled={mode === 'json' && !!jsonError}
+            >
               <Table className='h-4 w-4' aria-hidden='true' />
               {t('Visual')}
             </TabsTrigger>
-            <TabsTrigger value='json'>
+            <TabsTrigger
+              value='json'
+              disabled={mode === 'visual' && !!jsonError}
+            >
               <Code className='h-4 w-4' aria-hidden='true' />
               {t('JSON')}
             </TabsTrigger>
@@ -434,11 +449,13 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
         )}
 
         <TabsContent value='visual' className='space-y-2'>
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'Users call the model on the left. The platform forwards the request to the upstream model on the right.'
-            )}
-          </p>
+          {!props.compact && (
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Users call the model on the left. The platform forwards the request to the upstream model on the right.'
+              )}
+            </p>
+          )}
           {rows.length > 0 ? (
             <div className='space-y-2'>
               {showFilter && (
@@ -515,11 +532,13 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               )}
             </div>
           ) : (
-            <div className='text-muted-foreground flex h-24 items-center justify-center rounded-md border border-dashed text-sm'>
-              {t(
-                'No model mappings configured. Click "Add Mapping" to get started.'
-              )}
-            </div>
+            !props.compact && (
+              <div className='text-muted-foreground flex h-24 items-center justify-center rounded-md border border-dashed text-sm'>
+                {t(
+                  'No model mappings configured. Click "Add Mapping" to get started.'
+                )}
+              </div>
+            )
           )}
           <Button
             type='button'

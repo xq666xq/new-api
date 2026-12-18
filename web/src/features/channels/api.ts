@@ -25,6 +25,11 @@ import { api, getFreshAuthHeaders, type ApiRequestConfig } from '@/lib/api'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import type {
+  BatchChannel,
+  ChannelEdits,
+  ChannelEditPreview,
+} from './lib/channel-batch-edit'
 import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
 import type { InferenceStatus } from './lib/inference-status'
 import type {
@@ -82,6 +87,7 @@ type RawChannelMonitorConfig = RawMonitorRequestSettings & {
   channel_id?: number
   enabled?: boolean
   managed?: boolean
+  managed_policy?: ChannelMonitorConfig['managedPolicy']
   monitor_mode?: string
   interval_seconds?: number
   jitter_seconds?: number
@@ -361,6 +367,41 @@ export async function updateChannelStatus(
     channelActionConfig()
   )
   return res.data
+}
+
+export async function getBatchChannelDetails(
+  ids: number[]
+): Promise<BatchChannel[]> {
+  const res = await api.post(
+    '/api/channel/batch/details',
+    { ids },
+    channelActionConfig()
+  )
+  const rows: BatchChannel[] = requireServerSuccess(res.data).data
+  const byId = new Map(rows.map((ch) => [ch.id, ch]))
+  return ids.map((id) => {
+    const channel = byId.get(id)
+    if (!channel?.version) throw new Error('Channel does not exist')
+    return channel
+  })
+}
+
+export async function batchEditChannels(
+  channels: ChannelEdits[],
+  revision?: string,
+  proofToken?: string
+): Promise<ChannelEditPreview> {
+  const response = await api.put<{
+    success: boolean
+    data: ChannelEditPreview
+  }>(
+    '/api/channel/batch',
+    { channels, preview: revision === undefined, revision },
+    channelActionConfig(
+      proofToken ? { headers: { 'X-Security-Proof': proofToken } } : {}
+    )
+  )
+  return requireServerSuccess(response.data).data
 }
 
 /**
@@ -989,6 +1030,7 @@ function toChannelMonitorConfig(
     channelId: raw.channel_id ?? 0,
     enabled: raw.enabled ?? false,
     managed: raw.managed ?? false,
+    managedPolicy: raw.managed_policy,
     monitorMode: normalizeChannelMonitorMode(raw.monitor_mode),
     intervalSeconds: raw.interval_seconds || 600,
     jitterSeconds: raw.jitter_seconds ?? 60,
@@ -1011,6 +1053,7 @@ function monitorConfigToWire(
     channel_id: config.channelId,
     enabled: config.enabled,
     managed: config.managed,
+    ...(config.managedPolicy && { managed_policy: config.managedPolicy }),
     monitor_mode: config.monitorMode,
     interval_seconds: config.intervalSeconds,
     jitter_seconds: config.jitterSeconds,

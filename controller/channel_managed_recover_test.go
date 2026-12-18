@@ -324,14 +324,8 @@ func TestBuildManagedRootNotificationAggregatesChannelsAndModels(t *testing.T) {
 
 // TestBuildManagedDingTalkCardAggregatesChannelsAndModels proves the user-facing
 // aggregation contract: one action card contains every affected channel and
-// model, with the recommendation section appended only once.
+// model for that action.
 func TestBuildManagedDingTalkCardAggregatesChannelsAndModels(t *testing.T) {
-	// The card appends the recommendation section, which reads channel abilities;
-	// provision an isolated DB with the tables it touches so the lookup returns an
-	// empty list instead of hitting a nil DB.
-	db := newBanStageTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.ChannelRecommendation{}))
-
 	group := []managedFlipEvent{
 		{
 			pair:   managedModelPair{channelID: 7, channelNm: "hosted-a", model: "model-a"},
@@ -364,7 +358,7 @@ func TestBuildManagedDingTalkCardAggregatesChannelsAndModels(t *testing.T) {
 	assert.Contains(t, markdown, "524 timeout")
 	assert.Equal(t, 1, strings.Count(markdown, "hosted-a"), "channel is named once for all of its models")
 	assert.Equal(t, 1, strings.Count(markdown, "hosted-b"))
-	assert.Equal(t, 1, strings.Count(markdown, "推荐使用模型"), "recommendations are appended once per action batch")
+	assert.NotContains(t, markdown, "推荐使用模型")
 	assert.Less(t, strings.Index(markdown, "hosted-a"), strings.Index(markdown, "hosted-b"), "channel order must be stable")
 
 	recoveryGroup := []managedFlipEvent{
@@ -380,6 +374,10 @@ func TestBuildManagedDingTalkCardAggregatesChannelsAndModels(t *testing.T) {
 		},
 	}
 
+	db := newBanStageTestDB(t)
+	require.NoError(t, db.Create(&model.ChannelMonitorResult{
+		ChannelId: 7, ModelName: "model-a", Success: true, TtftMs: 150, LatencyMs: 480,
+	}).Error)
 	recoveryTitle, recoveryMarkdown := buildManagedDingTalkCard(recoveryGroup)
 	assert.Contains(t, recoveryTitle, "2个渠道 / 2个模型")
 	assert.Contains(t, recoveryMarkdown, "托管渠道批量恢复")
@@ -387,5 +385,7 @@ func TestBuildManagedDingTalkCardAggregatesChannelsAndModels(t *testing.T) {
 	assert.Contains(t, recoveryMarkdown, "hosted-b")
 	assert.Contains(t, recoveryMarkdown, "model-a")
 	assert.Contains(t, recoveryMarkdown, "model-c")
-	assert.Equal(t, 1, strings.Count(recoveryMarkdown, "推荐使用模型"))
+	assert.Contains(t, recoveryMarkdown, "平均首字**：150ms")
+	assert.Contains(t, recoveryMarkdown, "平均延迟**：480ms")
+	assert.NotContains(t, recoveryMarkdown, "推荐使用模型")
 }

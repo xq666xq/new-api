@@ -70,11 +70,6 @@ func (channelMonitorHandler) Enabled() bool {
 	if !operation_setting.IsChannelMonitorEnabled() {
 		return false
 	}
-	// Curfew pauses all probing: skip scheduling entirely while it is active so
-	// no channel_monitor row is created during the quiet window.
-	if operation_setting.IsChannelMonitorCurfewActive(time.Now()) {
-		return false
-	}
 	return model.HasDueChannelMonitorConfigs(common.GetTimestamp())
 }
 
@@ -366,8 +361,7 @@ func channelMonitorModelsForSweep(
 
 func runChannelMonitorTask(ctx context.Context) (channelMonitorTaskResult, error) {
 	summary := channelMonitorTaskResult{}
-	regularProbesEnabled := operation_setting.IsChannelMonitorEnabled() &&
-		!operation_setting.IsChannelMonitorCurfewActive(time.Now())
+	regularProbesEnabled := operation_setting.IsChannelMonitorEnabled()
 	if !regularProbesEnabled && !model.HasPendingManagedErrorProbeConfigs() {
 		return summary, nil
 	}
@@ -497,8 +491,8 @@ func runChannelMonitorTask(ctx context.Context) (channelMonitorTaskResult, error
 	// confirmation interval; once the threshold is fully confirmed (or the latest
 	// result agrees with the stable state), ConfirmCount returns to zero and the
 	// channel resumes its normal interval+jitter schedule.
-	setting := operation_setting.GetManagedPolicySetting()
 	for _, config := range configs {
+		setting := config.EffectiveManagedPolicy()
 		finishedAt := finishedAtByChannel[config.ChannelId]
 		if finishedAt == 0 {
 			finishedAt = common.GetTimestamp()
@@ -510,7 +504,7 @@ func runChannelMonitorTask(ctx context.Context) (channelMonitorTaskResult, error
 				return summary, err
 			}
 		}
-		nextCheckAt := nextChannelMonitorCheckAt(config, finishedAt, setting, states)
+		nextCheckAt := nextChannelMonitorCheckAt(config, finishedAt, &setting, states)
 		if err := model.UpdateChannelMonitorSchedule(config.ChannelId, finishedAt, nextCheckAt); err != nil {
 			return summary, err
 		}

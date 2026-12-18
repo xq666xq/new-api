@@ -105,7 +105,7 @@ test.each([
       screen.getByRole('tab', { name: `Removed Models (${removedCount})` })
     ).toHaveAttribute('aria-selected', 'true')
     expect(select).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: 'Save Models' }))
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
     expect(select).toHaveBeenCalledWith(savedModels)
     expect(close).toHaveBeenCalledWith(false)
     view.unmount()

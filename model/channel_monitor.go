@@ -21,6 +21,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 const (
@@ -523,24 +525,7 @@ func GetChannelStatusRows(rangeKey string, now time.Time) ([]ChannelStatusRow, e
 			rows[i].ModelPriority = status.Priority
 		}
 	}
-	// Order by operator recommendation weight (descending) so the channels an
-	// operator promoted surface first. Weight is per channel and defaults to 0 for
-	// unedited channels, so they naturally fall to the bottom. Ties break on the
-	// lower channel id, then model name, keeping a stable, human-friendly order.
-	recs, err := getAllChannelRecommendations()
-	if err != nil {
-		return nil, err
-	}
-	weightByChannel := make(map[int]int, len(recs))
-	for _, rec := range recs {
-		weightByChannel[rec.ChannelId] = rec.Weight
-	}
 	sort.SliceStable(rows, func(i, j int) bool {
-		wi := weightByChannel[rows[i].ChannelId]
-		wj := weightByChannel[rows[j].ChannelId]
-		if wi != wj {
-			return wi > wj
-		}
 		if rows[i].ChannelId != rows[j].ChannelId {
 			return rows[i].ChannelId < rows[j].ChannelId
 		}
@@ -634,11 +619,24 @@ func GetModelStatusRows(rangeKey string, now time.Time) ([]ChannelStatusRow, err
 // 折入 channelMonitorHandler.Enabled()，只有真正有活儿时才创建任务行，避免 15s
 // 节拍无条件建行导致 system_tasks 膨胀（该表无保留清理）。
 func HasDueChannelMonitorConfigs(now int64) bool {
-	var count int64
-	err := DB.Model(&ChannelMonitorConfig{}).
-		Where("enabled = ? AND next_check_at <= ?", true, now).
-		Limit(1).Count(&count).Error
-	return err == nil && count > 0
+	// Read only the policy, stopping at the first channel outside its curfew.
+	rows, err := dueChannelMonitorConfigs(now).Select("managed_policy").Rows()
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	localTime := time.Unix(now, 0)
+	for rows.Next() {
+		var cfg ChannelMonitorConfig
+		if rows.Scan(&cfg.PolicyData) == nil && !cfg.IsCurfewActive(localTime) {
+			return true
+		}
+	}
+	return false
+}
+
+func dueChannelMonitorConfigs(now int64) *gorm.DB {
+	return DB.Model(&ChannelMonitorConfig{}).Where("enabled = ? AND next_check_at <= ?", true, now)
 }
 
 // GetDueChannelMonitorConfigs 返回到期的启用配置：next_check_at <= now
@@ -646,10 +644,14 @@ func HasDueChannelMonitorConfigs(now int64) bool {
 // NextCheckAt，避免每趟现算随机阈值导致到期状态抖动。
 func GetDueChannelMonitorConfigs(now int64) ([]*ChannelMonitorConfig, error) {
 	var configs []*ChannelMonitorConfig
-	if err := DB.Where("enabled = ? AND next_check_at <= ?", true, now).Find(&configs).Error; err != nil {
+	if err := dueChannelMonitorConfigs(now).Find(&configs).Error; err != nil {
 		return nil, err
 	}
-	return configs, nil
+	// Leave next_check_at intact so a paused channel resumes as soon as its window ends.
+	localTime := time.Unix(now, 0)
+	return slices.DeleteFunc(configs, func(cfg *ChannelMonitorConfig) bool {
+		return cfg.IsCurfewActive(localTime)
+	}), nil
 }
 
 const managedErrorProbePendingAt int64 = -1
@@ -901,13 +903,16 @@ type ChannelMonitorConfig struct {
 	// Managed turns on autonomous channel management for this channel: the policy
 	// engine bans/recovers and up/downgrades its monitored models based purely on
 	// probe results (see ChannelManagedModelState and channel_managed_policy).
-	Managed         bool      `json:"managed"`
-	MonitorMode     string    `json:"monitor_mode" gorm:"type:varchar(16);default:'default'"`
-	EndpointType    string    `json:"endpoint_type" gorm:"type:varchar(64);default:'auto'"`
-	Stream          bool      `json:"stream"`
-	IntervalSeconds int       `json:"interval_seconds" gorm:"default:600"`
-	JitterSeconds   int       `json:"jitter_seconds" gorm:"default:0"`
-	MonitoredModels JSONValue `json:"monitored_models" gorm:"type:json"`
+	Managed bool `json:"managed"`
+	// Only the redacted projection is exposed to the console. A NULL column follows global policy.
+	PolicyData      JSONValue      `json:"-" gorm:"column:managed_policy;type:text"`
+	ManagedPolicy   *ChannelPolicy `json:"managed_policy,omitempty" gorm:"-"`
+	MonitorMode     string         `json:"monitor_mode" gorm:"type:varchar(16);default:'default'"`
+	EndpointType    string         `json:"endpoint_type" gorm:"type:varchar(64);default:'auto'"`
+	Stream          bool           `json:"stream"`
+	IntervalSeconds int            `json:"interval_seconds" gorm:"default:600"`
+	JitterSeconds   int            `json:"jitter_seconds" gorm:"default:0"`
+	MonitoredModels JSONValue      `json:"monitored_models" gorm:"type:json"`
 	// ErrorProbeModels narrows a queued error-triggered probe to the models whose
 	// forwarding actually failed. An error streak on one model must not drag the
 	// channel's healthy models through an upstream round trip, so the sweep probes
@@ -1129,17 +1134,36 @@ func GetChannelMonitorConfig(channelId int) (*ChannelMonitorConfig, error) {
 // 索引），所以历史遗留的软删除行必须复用而不能另插一行，否则撞唯一约束。复用时
 // 视作全新配置：清掉删除标记与上次探测时间，只借用那一行的主键。
 func UpsertChannelMonitorConfig(config *ChannelMonitorConfig) error {
-	now := common.GetTimestamp()
 	var existing ChannelMonitorConfig
 	err := DB.Unscoped().Where("channel_id = ?", config.ChannelId).First(&existing).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	var current *ChannelMonitorConfig
+	if err == nil {
+		current = &existing
+		if !existing.DeletedAt.Valid {
+			config.PolicyData = existing.PolicyData
+		}
+	}
+	// Clients that omit the policy preserve it. Only an explicit {} resets it.
+	if config.ManagedPolicy != nil {
+		if err := config.setManagedPolicy(*config.ManagedPolicy); err != nil {
+			return err
+		}
+		config.ManagedPolicy = config.PolicySnapshot()
+	}
+	return saveChannelMonitorConfig(DB.Session(&gorm.Session{Logger: logger.Discard}), config, current)
+}
+
+// Batch edits pass their already locked row, including a possible tombstone.
+func saveChannelMonitorConfig(tx *gorm.DB, config, existing *ChannelMonitorConfig) error {
+	now := common.GetTimestamp()
+	if existing == nil {
 		config.Id = 0
 		config.CreatedTime = now
 		config.UpdatedTime = now
-		return DB.Create(config).Error
-	}
-	if err != nil {
-		return err
+		return tx.Create(config).Error
 	}
 	config.Id = existing.Id
 	config.UpdatedTime = now
@@ -1153,7 +1177,7 @@ func UpsertChannelMonitorConfig(config *ChannelMonitorConfig) error {
 	}
 	// Unscoped again: a scoped UPDATE carries `deleted_at IS NULL` and would match
 	// no row when reviving a tombstone.
-	return DB.Unscoped().Save(config).Error
+	return tx.Unscoped().Save(config).Error
 }
 
 // DeleteChannelMonitorConfigByChannel removes a channel from the monitor list and

@@ -25,11 +25,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -121,6 +123,99 @@ func TestNormalizeMonitorConfigUsesScheduleDefaults(t *testing.T) {
 
 	config.MonitorMode = "unsupported"
 	require.ErrorContains(t, normalizeMonitorConfig(config), "unsupported monitor mode")
+}
+
+func TestChannelMonitorCurfewOverrides(t *testing.T) {
+	db := newChannelMonitorControllerDB(t)
+	global := operation_setting.GetChannelMonitorSetting()
+	previous := *global
+	t.Cleanup(func() { *global = previous })
+	now := time.Now()
+	global.Enabled, global.CurfewEnabled = true, true
+	global.CurfewStart = now.Add(-time.Hour).Format("15:04")
+	global.CurfewEnd = now.Add(time.Hour).Format("15:04")
+	for _, id := range []int{1, 2} {
+		require.NoError(t, db.Create(&model.Channel{Id: id, Models: "m", Name: fmt.Sprint(id)}).Error)
+		require.NoError(t, db.Create(&model.ChannelMonitorConfig{ChannelId: id, Enabled: true}).Error)
+	}
+	assert.False(t, channelMonitorHandler{}.Enabled())
+	var response struct {
+		Success bool `json:"success"`
+	}
+	request := gin.H{"channel_id": 2, "managed_policy": gin.H{"curfew": gin.H{"enabled": false}}}
+	modelManagementRequest(t, SaveChannelDetectionConfig, http.MethodPut, "/api/channel_monitor/config", request, &response)
+	require.True(t, response.Success)
+	assert.True(t, channelMonitorHandler{}.Enabled())
+	due, err := model.GetDueChannelMonitorConfigs(now.Unix())
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	assert.Equal(t, 2, due[0].ChannelId)
+	assert.False(t, due[0].Managed)
+	for _, id := range []int{1, 2} {
+		modelManagementRequest(t, TriggerChannelMonitorNow, http.MethodPost, "/api/channel_monitor/trigger", gin.H{"channel_id": id}, &response)
+		assert.Equal(t, id == 2, response.Success)
+	}
+	global.Enabled = false
+	assert.False(t, channelMonitorHandler{}.Enabled())
+	global.Enabled, global.CurfewEnabled = true, false
+	request["managed_policy"] = gin.H{"curfew": gin.H{"enabled": true, "start": global.CurfewStart, "end": global.CurfewEnd}}
+	modelManagementRequest(t, SaveChannelDetectionConfig, http.MethodPut, "/api/channel_monitor/config", request, &response)
+	require.True(t, response.Success)
+	due, err = model.GetDueChannelMonitorConfigs(now.Unix())
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	assert.Equal(t, 1, due[0].ChannelId)
+	request["managed_policy"] = gin.H{}
+	modelManagementRequest(t, SaveChannelDetectionConfig, http.MethodPut, "/api/channel_monitor/config", request, &response)
+	require.True(t, response.Success)
+	due, err = model.GetDueChannelMonitorConfigs(now.Unix())
+	require.NoError(t, err)
+	assert.Len(t, due, 2)
+	global.CurfewEnabled = true
+	assert.False(t, channelMonitorHandler{}.Enabled())
+}
+
+func TestSaveChannelDetectionConfigManagedPolicy(t *testing.T) {
+	db := newChannelMonitorControllerDB(t)
+	require.NoError(t, db.Create(&model.Channel{Id: 12, Models: "m", Name: "monitored"}).Error)
+	const path = "/api/channel_monitor/config"
+	var response struct {
+		Success bool                       `json:"success"`
+		Data    model.ChannelMonitorConfig `json:"data"`
+	}
+	robot := gin.H{"enabled": true, "webhook_url": "https://example.invalid/robot/private-url", "secret": "private-signing-key"}
+	request := gin.H{"channel_id": 12, "managed": true, "managed_policy": gin.H{"dingtalk": robot, "speed": gin.H{"enabled": true, "tier_diff_percent": 0}}}
+	recorder := modelManagementRequest(t, SaveChannelMonitorConfig, http.MethodPost, path, request, &response)
+	require.True(t, response.Success)
+	assert.NotContains(t, recorder.Body.String(), "private-")
+	require.NotNil(t, response.Data.ManagedPolicy)
+	require.NotNil(t, response.Data.ManagedPolicy.DingTalk)
+	assert.True(t, response.Data.ManagedPolicy.DingTalk.HasSecret)
+	assert.True(t, response.Data.ManagedPolicy.DingTalk.HasWebhook)
+	request["managed_policy"] = response.Data.ManagedPolicy
+	modelManagementRequest(t, SaveChannelDetectionConfig, http.MethodPut, path, request, &response)
+	require.True(t, response.Success)
+	delete(request, "managed_policy")
+	modelManagementRequest(t, SaveChannelMonitorConfig, http.MethodPost, path, request, &response)
+	require.True(t, response.Success)
+	loaded, err := model.GetChannelMonitorConfig(12)
+	require.NoError(t, err)
+	policy := loaded.EffectiveManagedPolicy()
+	assert.Equal(t, "private-signing-key", policy.DingTalkSecret)
+	assert.Equal(t, "https://example.invalid/robot/private-url", policy.DingTalkWebhookURL)
+	assert.Zero(t, policy.TierDiffPercent)
+	request["managed_policy"] = gin.H{"dingtalk": gin.H{"enabled": true, "webhook_url": "https://other.invalid"}}
+	modelManagementRequest(t, SaveChannelDetectionConfig, http.MethodPut, path, request, &response)
+	require.True(t, response.Success)
+	loaded, err = model.GetChannelMonitorConfig(12)
+	require.NoError(t, err)
+	assert.Empty(t, loaded.EffectiveManagedPolicy().DingTalkSecret)
+	request["managed_policy"] = gin.H{}
+	modelManagementRequest(t, SaveChannelDetectionConfig, http.MethodPut, path, request, &response)
+	require.True(t, response.Success)
+	loaded, err = model.GetChannelMonitorConfig(12)
+	require.NoError(t, err)
+	assert.Equal(t, &model.ChannelPolicy{}, loaded.PolicySnapshot())
 }
 
 func TestSaveChannelDetectionConfigPreservesMonitorScheduling(t *testing.T) {

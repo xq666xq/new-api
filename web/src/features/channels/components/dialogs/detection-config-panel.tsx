@@ -63,6 +63,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import {
+  applyChannelPolicy,
+  channelPolicyError,
+  type ChannelPolicy,
+} from '@/features/channel-monitor/channel-policy'
+import { ChannelPolicyFields } from '@/features/channel-monitor/components/channel-policy-fields'
+import { STREAM_INCOMPATIBLE_ENDPOINTS } from '@/features/channel-monitor/constants'
 
 import {
   createMonitorTemplate,
@@ -85,17 +92,6 @@ const NO_TEMPLATE = '__none__'
 const endpointSelectContentClass = 'w-[460px] max-w-[calc(100vw-2rem)]'
 const endpointSelectItemClass =
   'items-start py-2 [&_[data-slot=select-item-text]]:min-w-0 [&_[data-slot=select-item-text]]:shrink [&_[data-slot=select-item-text]]:whitespace-normal'
-
-/**
- * Endpoints with no streaming counterpart. Exported because the test dialog
- * reuses it when building the manual test request.
- */
-export const STREAM_INCOMPATIBLE_ENDPOINTS = new Set([
-  'embeddings',
-  'image-generation',
-  'jina-rerank',
-  'openai-response-compact',
-])
 
 const BODY_MODE_OPTIONS: Array<{
   value: MonitorBodyMode
@@ -254,6 +250,7 @@ export const DetectionConfigPanel = forwardRef<
   const applyManaged = props.onManagedChange
   const applyMonitoredModels = props.onMonitoredModelsChange
   const [configId, setConfigId] = useState(0)
+  const [managedPolicy, setManagedPolicy] = useState<ChannelPolicy>()
   const [monitorMode, setMonitorMode] =
     useState<ChannelMonitorMode>(DEFAULT_MONITOR_MODE)
   const [intervalSeconds, setIntervalSeconds] = useState(
@@ -304,6 +301,7 @@ export const DetectionConfigPanel = forwardRef<
         if (!active) return
         setTemplates(loadedTemplates)
         setConfigId(config?.id ?? 0)
+        setManagedPolicy(config?.managedPolicy)
         applyMonitoringEnabled(config?.enabled ?? false)
         applyManaged(config?.managed ?? DEFAULT_MANAGED)
         applyMonitoredModels(config?.monitoredModels ?? [])
@@ -379,6 +377,11 @@ export const DetectionConfigPanel = forwardRef<
   )
 
   const saveConfig = useCallback(async () => {
+    const error = channelPolicyError(managedPolicy)
+    if (error) {
+      toast.error(t(error))
+      return
+    }
     if (bodyMode !== 'default') {
       try {
         const parsed: unknown = JSON.parse(bodyJson)
@@ -405,6 +408,7 @@ export const DetectionConfigPanel = forwardRef<
         channelId: props.channelId,
         enabled: props.monitoringEnabled,
         managed: props.managed,
+        managedPolicy,
         monitorMode,
         intervalSeconds: nextIntervalSeconds,
         jitterSeconds: nextJitterSeconds,
@@ -421,6 +425,7 @@ export const DetectionConfigPanel = forwardRef<
       setHeaders(cloneHeaders(saved.headers))
       applyMonitoringEnabled(saved.enabled)
       applyManaged(saved.managed)
+      setManagedPolicy(saved.managedPolicy)
       applyMonitoredModels(saved.monitoredModels)
       setMonitorMode(saved.monitorMode)
       setIntervalSeconds(saved.intervalSeconds)
@@ -448,6 +453,7 @@ export const DetectionConfigPanel = forwardRef<
     props.channelId,
     props.endpointType,
     props.managed,
+    managedPolicy,
     props.monitoredModels,
     props.monitoringEnabled,
     props.stream,
@@ -711,6 +717,14 @@ export const DetectionConfigPanel = forwardRef<
             />
           </div>
         </div>
+
+        <ChannelPolicyFields
+          value={managedPolicy}
+          disabled={loading || saving}
+          onChange={(change) =>
+            setManagedPolicy((current) => applyChannelPolicy(current, change))
+          }
+        />
 
         <div className='grid gap-2'>
           <Label id='channel-monitor-mode-label'>{t('Monitoring mode')}</Label>

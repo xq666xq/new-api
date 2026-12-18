@@ -23,7 +23,6 @@ import type {
   BodyMode,
   ChannelMonitorRow,
   ChannelMonitorSetting,
-  ChannelRecommendationRow,
   HeaderEntry,
   ManagedModelState,
   ManagedPolicySetting,
@@ -62,6 +61,7 @@ type RawConfig = {
   body_json: string
   remark: string
   managed: boolean
+  managed_policy?: MonitorConfig['managedPolicy']
   last_checked_at: number
 }
 
@@ -137,6 +137,7 @@ function toMonitorConfig(raw: RawConfig | null): MonitorConfig | null {
     bodyJson: raw.body_json ?? '',
     remark: raw.remark ?? '',
     managed: raw.managed ?? false,
+    managedPolicy: raw.managed_policy,
   }
 }
 
@@ -203,6 +204,7 @@ function configToWire(channelId: number, config: MonitorConfig) {
     body_json: config.bodyJson,
     remark: config.remark,
     managed: config.managed,
+    ...(config.managedPolicy && { managed_policy: config.managedPolicy }),
   }
 }
 
@@ -261,6 +263,9 @@ export async function saveChannelMonitorConfig(
     '/api/channel_monitor/config',
     configToWire(channelId, config)
   )
+  if (!res.data.success) {
+    throw new Error(res.data.message || 'Invalid parameters')
+  }
   return toMonitorConfig(res.data?.data ?? null)
 }
 
@@ -492,55 +497,4 @@ export async function updateManagedPolicy(
   )
   const raw = res.data?.data
   return raw ? toManagedPolicy(raw) : policy
-}
-
-// ---------------------------------------------------------------------------
-// Channel recommendations
-// ---------------------------------------------------------------------------
-
-type RawRecommendationRow = {
-  channel_id: number
-  channel_name: string
-  channel_type: number
-  weight: number
-  blurb: string
-}
-
-function toRecommendationRow(
-  raw: RawRecommendationRow
-): ChannelRecommendationRow {
-  return {
-    channelId: raw.channel_id,
-    channelName: raw.channel_name ?? '',
-    channelType: getChannelTypeLabel(raw.channel_type),
-    weight: raw.weight ?? 0,
-    blurb: raw.blurb ?? '',
-  }
-}
-
-/** Fetch one recommendation row per channel (default weight 0 for unedited). */
-export async function getChannelRecommendations(): Promise<
-  ChannelRecommendationRow[]
-> {
-  const res = await api.get<ApiResponse<RawRecommendationRow[]>>(
-    '/api/channel_monitor/recommendations'
-  )
-  return (res.data?.data ?? []).map(toRecommendationRow)
-}
-
-/** Persist edited recommendation weights/blurbs; returns the merged rows. */
-export async function saveChannelRecommendations(
-  rows: ChannelRecommendationRow[]
-): Promise<ChannelRecommendationRow[]> {
-  const res = await api.post<ApiResponse<RawRecommendationRow[]>>(
-    '/api/channel_monitor/recommendations',
-    {
-      recommendations: rows.map((r) => ({
-        channel_id: r.channelId,
-        weight: r.weight,
-        blurb: r.blurb,
-      })),
-    }
-  )
-  return (res.data?.data ?? []).map(toRecommendationRow)
 }

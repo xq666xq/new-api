@@ -49,11 +49,6 @@ import (
 // in ChannelManagedState so it survives ability-table rebuilds (see
 // ReplayManagedAbilities). Only channels with Managed=true participate.
 func runChannelManagedPolicy() {
-	setting := operation_setting.GetManagedPolicySetting()
-	if !setting.BanEnabled && !setting.SpeedEnabled {
-		return
-	}
-
 	configs, err := model.GetManagedChannelMonitorConfigs()
 	if err != nil {
 		common.SysError("managed policy: failed to load managed configs: " + err.Error())
@@ -63,18 +58,10 @@ func runChannelManagedPolicy() {
 		return
 	}
 
-	abilitiesChanged := false
-
-	if setting.BanEnabled {
-		if applyManagedBanStage(configs, setting) {
-			abilitiesChanged = true
-		}
-	}
-
-	if setting.SpeedEnabled {
-		if applyManagedSpeedStage(configs, setting) {
-			abilitiesChanged = true
-		}
+	pairs := collectManagedPairs(configs)
+	abilitiesChanged := applyManagedBanStage(pairs)
+	if applyManagedSpeedStage(pairs) {
+		abilitiesChanged = true
 	}
 
 	// Refresh the memory-cache overlay so the new bans/priorities take effect on
@@ -86,6 +73,7 @@ func runChannelManagedPolicy() {
 
 // managedModelPair identifies one monitored (channel, model) unit of work.
 type managedModelPair struct {
+	policy    *operation_setting.ManagedPolicySetting
 	channelID int
 	channelNm string
 	model     string
@@ -130,6 +118,10 @@ type managedFlipEvent struct {
 func collectManagedPairs(configs []*model.ChannelMonitorConfig) []managedModelPair {
 	pairs := make([]managedModelPair, 0)
 	for _, config := range configs {
+		policy := config.EffectiveManagedPolicy()
+		if !config.Managed || (!policy.BanEnabled && !policy.SpeedEnabled) {
+			continue
+		}
 		channel, err := model.GetChannelById(config.ChannelId, false)
 		if err != nil || channel == nil {
 			continue
@@ -152,7 +144,7 @@ func collectManagedPairs(configs []*model.ChannelMonitorConfig) []managedModelPa
 			}
 			seen[modelName] = struct{}{}
 			pairs = append(pairs, managedModelPair{
-				channelID: config.ChannelId,
+				channelID: config.ChannelId, policy: &policy,
 				channelNm: channel.Name,
 				model:     modelName,
 			})
@@ -166,11 +158,13 @@ func collectManagedPairs(configs []*model.ChannelMonitorConfig) []managedModelPa
 // notifications are deferred and aggregated by action across the whole sweep so
 // simultaneous failures or recoveries produce one card instead of one per model
 // or channel.
-func applyManagedBanStage(configs []*model.ChannelMonitorConfig, setting *operation_setting.ManagedPolicySetting) bool {
-	pairs := collectManagedPairs(configs)
+func applyManagedBanStage(pairs []managedModelPair) bool {
 	events := make([]managedFlipEvent, 0)
 	for _, pair := range pairs {
-		if event := applyBanForPair(pair, setting); event != nil {
+		if !pair.policy.BanEnabled {
+			continue
+		}
+		if event := applyBanForPair(pair, pair.policy); event != nil {
 			events = append(events, *event)
 		}
 	}
@@ -328,18 +322,19 @@ func applyBanForPair(pair managedModelPair, setting *operation_setting.ManagedPo
 
 // applyManagedSpeedStage ranks channels per model by recent mean TTFT and assigns
 // clustered priority tiers. Returns whether any ability priority was changed.
-func applyManagedSpeedStage(configs []*model.ChannelMonitorConfig, setting *operation_setting.ManagedPolicySetting) bool {
-	pairs := collectManagedPairs(configs)
-
+func applyManagedSpeedStage(pairs []managedModelPair) bool {
 	// Group pairs by model so ranking is within one model across channels.
 	byModel := make(map[string][]managedModelPair)
 	for _, pair := range pairs {
+		if !pair.policy.SpeedEnabled {
+			continue
+		}
 		byModel[pair.model] = append(byModel[pair.model], pair)
 	}
 
 	changed := false
-	for modelName, modelPairs := range byModel {
-		if applySpeedForModel(modelName, modelPairs, setting) {
+	for _, modelPairs := range byModel {
+		if applySpeedForModel(modelPairs) {
 			changed = true
 		}
 	}
@@ -356,12 +351,7 @@ type speedSample struct {
 // applySpeedForModel clusters the ranked channels for one model into priority
 // tiers and writes the tier priority onto each ability. Channels that are banned
 // or lack enough TTFT samples keep their current priority (they are not ranked).
-func applySpeedForModel(modelName string, pairs []managedModelPair, setting *operation_setting.ManagedPolicySetting) bool {
-	window := setting.SpeedWindow
-	if window < 1 {
-		window = 1
-	}
-
+func applySpeedForModel(pairs []managedModelPair) bool {
 	// Gather ranked candidates: enabled (not banned) pairs with enough samples.
 	samples := make([]speedSample, 0, len(pairs))
 	for _, pair := range pairs {
@@ -375,7 +365,7 @@ func applySpeedForModel(modelName string, pairs []managedModelPair, setting *ope
 		if state != nil && state.BanState == model.ManagedBanStateBanned {
 			continue
 		}
-		mean, count, err := model.GetRecentTtftMean(pair.channelID, pair.model, window)
+		mean, count, err := model.GetRecentTtftMean(pair.channelID, pair.model, pair.policy.SpeedWindow)
 		if err != nil {
 			common.SysError(fmt.Sprintf("managed policy: ttft mean failed channel=%d model=%s: %v", pair.channelID, pair.model, err))
 			continue
@@ -400,11 +390,7 @@ func applySpeedForModel(modelName string, pairs []managedModelPair, setting *ope
 	// Cluster into tiers: start a new (lower) tier whenever the next channel's
 	// mean exceeds the previous tier's reference mean by more than the relative
 	// gap. Channels within the gap share a tier and keep weight-based balancing.
-	gap := float64(setting.TierDiffPercent)
-	if gap < 0 {
-		gap = 0
-	}
-	tiers := clusterSpeedTiers(samples, gap)
+	tiers := clusterSpeedTiers(samples, 0)
 
 	// Assign descending priorities to tiers. The highest tier gets the top
 	// priority; each lower tier gets a strictly smaller value so the selection
@@ -433,7 +419,13 @@ func clusterSpeedTiers(samples []speedSample, gapPercent float64) [][]speedSampl
 	current := []speedSample{samples[0]}
 	anchor := samples[0].meanMs
 	for _, sample := range samples[1:] {
-		threshold := anchor * (1 + gapPercent/100)
+		// Compare the joining channel to the fastest member of this tier
+		// using the joining channel's own tolerance.
+		gap := gapPercent
+		if sample.pair.policy != nil {
+			gap = float64(sample.pair.policy.TierDiffPercent)
+		}
+		threshold := anchor * (1 + gap/100)
 		if sample.meanMs > threshold {
 			// Gap too large: close the current tier and open a new one anchored
 			// at this sample.
@@ -557,7 +549,9 @@ func notifyManagedFlipBatch(batch []managedFlipEvent) {
 	service.NotifyChannelWatchers(notifyType, func(string) (string, string) {
 		return subject, content
 	})
-	notifyManagedFlipBatchDingTalk(batch)
+	for robot, events := range managedRobotBatches(batch) {
+		notifyManagedFlipBatchDingTalk(robot, events)
+	}
 }
 
 // buildManagedRootNotification composes the non-DingTalk notification for one
@@ -593,41 +587,49 @@ func buildManagedRootNotification(batch []managedFlipEvent) (string, string, str
 	return notifyType, subject, content.String()
 }
 
-// notifyManagedFlipBatchDingTalk sends one action batch when the DingTalk
-// integration is enabled. The network call runs asynchronously so a slow
-// endpoint never stalls the policy sweep.
-func notifyManagedFlipBatchDingTalk(batch []managedFlipEvent) {
-	setting := operation_setting.GetManagedPolicySetting()
-	if !setting.DingTalkEnabled || strings.TrimSpace(setting.DingTalkWebhookURL) == "" {
-		return
+// Group only events with the same destination and signing key into one card.
+// An override must never receive another robot's channel details.
+type managedRobot struct{ webhook, secret string }
+
+func managedRobotBatches(events []managedFlipEvent) map[managedRobot][]managedFlipEvent {
+	groups := make(map[managedRobot][]managedFlipEvent)
+	for _, event := range events {
+		setting := event.pair.policy
+		if setting == nil || !setting.DingTalkEnabled || strings.TrimSpace(setting.DingTalkWebhookURL) == "" {
+			continue
+		}
+		robot := managedRobot{setting.DingTalkWebhookURL, setting.DingTalkSecret}
+		groups[robot] = append(groups[robot], event)
 	}
+	return groups
+}
+
+func notifyManagedFlipBatchDingTalk(robot managedRobot, batch []managedFlipEvent) {
 	title, markdown := buildManagedDingTalkCard(batch)
 	if title == "" {
 		return
 	}
-	webhook := setting.DingTalkWebhookURL
-	secret := setting.DingTalkSecret
+	webhook, secret := robot.webhook, robot.secret
 	action := batch[0].action
 	channelCount := len(groupManagedFlipsByChannel(batch))
 	modelCount := len(batch)
 	go func() {
 		// No jump button: the card is intentionally self-contained.
 		if err := service.SendDingTalkActionCard(webhook, secret, title, markdown, ""); err != nil {
-			common.SysError(fmt.Sprintf("managed policy: dingtalk notify failed action=%s channels=%d models=%d: %v", action, channelCount, modelCount, err))
+			common.SysError(fmt.Sprintf("managed policy: dingtalk notify failed action=%s channels=%d models=%d", action, channelCount, modelCount))
 		}
 	}()
 }
 
 // buildManagedDingTalkCard composes one action card for every affected channel
 // and model in a policy sweep. Channels are rendered as sections, models as
-// detail blocks, and the recommendation section is appended only once.
+// detail blocks within each section.
 func buildManagedDingTalkCard(batch []managedFlipEvent) (string, string) {
 	if len(batch) == 0 {
 		return "", ""
 	}
 	now := common.GetTimestamp()
-	first := batch[0]
-	action := first.action
+	action := batch[0].action
 	channelGroups := groupManagedFlipsByChannel(batch)
 	batchSummary := fmt.Sprintf("%d个渠道 / %d个模型", len(channelGroups), len(batch))
 
@@ -655,11 +657,9 @@ func buildManagedDingTalkCard(batch []managedFlipEvent) (string, string) {
 				b.WriteString(fmt.Sprintf("- **最后错误**：%s\n\n", errMsg))
 			}
 		}
-		appendRecommendationSection(&b)
 		return title, b.String()
 	case "recovered":
 		title := fmt.Sprintf("🟢 托管渠道批量恢复 · %s", batchSummary)
-		window := operation_setting.GetManagedPolicySetting().SpeedWindow
 		var b strings.Builder
 		b.WriteString("## 🟢 托管渠道批量恢复\n\n")
 		b.WriteString(fmt.Sprintf("**本轮影响**：%s\n\n", batchSummary))
@@ -673,6 +673,10 @@ func buildManagedDingTalkCard(batch []managedFlipEvent) (string, string) {
 					b.WriteString(fmt.Sprintf("- **距上次封禁**：%s\n", humanizeManagedDuration(now-event.state.LastBanAt)))
 				} else {
 					b.WriteString("- **距上次封禁**：暂无记录\n")
+				}
+				window := operation_setting.GetManagedPolicySetting().SpeedWindow
+				if event.pair.policy != nil {
+					window = event.pair.policy.SpeedWindow
 				}
 				ttftMean, ttftCount, err := model.GetRecentTtftMean(event.pair.channelID, event.pair.model, window)
 				if err == nil && ttftCount > 0 {
@@ -688,7 +692,6 @@ func buildManagedDingTalkCard(batch []managedFlipEvent) (string, string) {
 				}
 			}
 		}
-		appendRecommendationSection(&b)
 		return title, b.String()
 	default:
 		return "", ""
@@ -745,92 +748,4 @@ func truncateManagedText(text string, max int) string {
 		return text
 	}
 	return string(runes[:max]) + "…"
-}
-
-// appendRecommendationSection appends the "推荐使用模型" model list to a ban/recover
-// or curfew-end card. The list is model-facing only — model name, the recommending
-// channel's latest probe speed (首字 time-to-first-token / 延迟 total latency), and
-// the operator blurb — never the channel behind it, as requested. It is best-effort
-// on the lookup: an error simply omits the section so a recommendation hiccup never
-// blocks the alert. When the list is empty (no positive-weight recommendation, or
-// every recommended model is currently down) the title is still shown with a
-// "暂无可用模型" placeholder so the reader always sees the section.
-//
-// Layout: each model is one line — a gradient-colored, bold model name followed by
-// its speed in parentheses (首字/延迟, each colored by tier) — with an optional
-// blurb quoted underneath. DingTalk markdown has no CSS gradients, so the name
-// gradient is faked by coloring each rune with an interpolated color.
-func appendRecommendationSection(b *strings.Builder) {
-	list, err := model.BuildRecommendationList()
-	if err != nil {
-		common.SysError("managed policy: build recommendation list failed: " + err.Error())
-		return
-	}
-	b.WriteString("\n---\n\n### 🌟 推荐使用模型\n\n")
-	if len(list) == 0 {
-		b.WriteString("暂无可用模型，请等待恢复喵！\n")
-		return
-	}
-	for _, item := range list {
-		b.WriteString(fmt.Sprintf("%s （首字 %s · 延迟 %s）\n\n",
-			gradientModelName(item.Model),
-			formatRecommendationSpeed(item.TtftMs), formatRecommendationSpeed(item.LatencyMs)))
-		if blurb := strings.TrimSpace(item.Blurb); blurb != "" {
-			b.WriteString(fmt.Sprintf("> %s\n\n", blurb))
-		}
-	}
-}
-
-// gradientModelName renders a bold model name with a per-rune color gradient
-// (indigo → violet → pink), faking a CSS gradient DingTalk markdown cannot do.
-// Each rune is wrapped in its own <font color> so the name reads as a smooth
-// sweep; a single-rune name just takes the start color.
-func gradientModelName(name string) string {
-	runes := []rune(name)
-	if len(runes) == 0 {
-		return ""
-	}
-	// Gradient endpoints: indigo -> violet -> pink.
-	start := [3]int{0x4f, 0x46, 0xe5} // #4f46e5
-	end := [3]int{0xec, 0x48, 0x99}   // #ec4899
-	var b strings.Builder
-	b.WriteString("**")
-	for i, r := range runes {
-		t := 0.0
-		if len(runes) > 1 {
-			t = float64(i) / float64(len(runes)-1)
-		}
-		red := start[0] + int(float64(end[0]-start[0])*t+0.5)
-		green := start[1] + int(float64(end[1]-start[1])*t+0.5)
-		blue := start[2] + int(float64(end[2]-start[2])*t+0.5)
-		b.WriteString(fmt.Sprintf("<font color=\"#%02x%02x%02x\">%c</font>", red, green, blue, r))
-	}
-	b.WriteString("**")
-	return b.String()
-}
-
-// formatRecommendationSpeed renders a probe millisecond value colored by speed
-// tier (green fast, yellow slow, red very slow), falling back to a plain "--" when
-// the latest probe recorded no usable value (0), so a never-probed model still
-// shows a tidy placeholder.
-func formatRecommendationSpeed(ms int64) string {
-	if ms <= 0 {
-		return "--"
-	}
-	return fmt.Sprintf("<font color=\"%s\">%s</font>", recommendationSpeedColor(ms), formatManagedMs(float64(ms)))
-}
-
-// recommendationSpeedColor maps a probe millisecond value to a DingTalk font
-// color: green for a fast response, yellow for a slow one, red for a very slow
-// one. Thresholds are shared by both 首字 and 延迟 since either being slow is worth
-// flagging to the reader.
-func recommendationSpeedColor(ms int64) string {
-	switch {
-	case ms < 2000:
-		return "#52c41a" // green: fast
-	case ms < 5000:
-		return "#faad14" // yellow: slow
-	default:
-		return "#f5222d" // red: very slow
-	}
 }

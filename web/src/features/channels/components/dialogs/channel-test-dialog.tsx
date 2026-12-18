@@ -75,6 +75,10 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import {
+  MONITOR_ENDPOINT_OPTIONS,
+  STREAM_INCOMPATIBLE_ENDPOINTS,
+} from '@/features/channel-monitor/constants'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -97,7 +101,6 @@ import { useChannels } from '../channels-provider'
 import {
   DetectionConfigPanel,
   type DetectionConfigPanelHandle,
-  STREAM_INCOMPATIBLE_ENDPOINTS,
 } from './detection-config-panel'
 import { ModelMonitoringSwitch } from './model-monitoring-switch'
 
@@ -178,56 +181,6 @@ function getLatestChannelTestCachePatch(
 
   return latest?.patch
 }
-
-// `path` is the client path an endpoint is tested on; a plugin channel offers
-// only the endpoints its plugin's routes serve.
-const endpointTypeOptions: Array<{
-  value: string
-  label: string
-  path?: string
-}> = [
-  { value: 'auto', label: 'Auto detect (default)' },
-  {
-    value: 'openai',
-    label: 'OpenAI (/v1/chat/completions)',
-    path: '/v1/chat/completions',
-  },
-  {
-    value: 'openai-response',
-    label: 'OpenAI Responses (/v1/responses)',
-    path: '/v1/responses',
-  },
-  {
-    value: 'openai-response-compact',
-    label: 'OpenAI Response Compaction (/v1/responses/compact)',
-    path: '/v1/responses/compact',
-  },
-  {
-    value: 'anthropic',
-    label: 'Anthropic (/v1/messages)',
-    path: '/v1/messages',
-  },
-  {
-    value: 'gemini',
-    label: 'Gemini (/v1beta/models/{model}:generateContent)',
-    path: '/v1beta/models/{model}:generateContent',
-  },
-  {
-    value: 'jina-rerank',
-    label: 'Jina Rerank (/v1/rerank)',
-    path: '/v1/rerank',
-  },
-  {
-    value: 'image-generation',
-    label: 'Image Generation (/v1/images/generations)',
-    path: '/v1/images/generations',
-  },
-  {
-    value: 'embeddings',
-    label: 'Embeddings (/v1/embeddings)',
-    path: '/v1/embeddings',
-  },
-]
 
 const MODEL_PRICE_ERROR_CODE = 'model_price_error'
 const FAILURE_SUMMARY_MAX_LENGTH = 96
@@ -391,15 +344,13 @@ function ChannelTestDialogContent({
   const relayPaths = plugin?.relayPaths
   const endpointSelectItems = useMemo(
     () =>
-      endpointTypeOptions
-        .filter(
-          (option) =>
-            !relayPaths || !option.path || relayPaths.includes(option.path)
-        )
-        .map((option) => ({
-          value: option.value,
-          label: t(option.label),
-        })),
+      MONITOR_ENDPOINT_OPTIONS.filter(
+        (option) =>
+          !relayPaths || !option.path || relayPaths.includes(option.path)
+      ).map((option) => ({
+        value: option.value,
+        label: t(option.label),
+      })),
     [relayPaths, t]
   )
 

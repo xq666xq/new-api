@@ -278,8 +278,6 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/channel_monitor/questions/:id":     accessTokenSessionRule,
 	"GET /api/channel_monitor/policy":               accessTokenSessionRule,
 	"PUT /api/channel_monitor/policy":               accessTokenSessionRule,
-	"GET /api/channel_monitor/recommendations":      accessTokenSessionRule,
-	"POST /api/channel_monitor/recommendations":     accessTokenSessionRule,
 	"GET /api/channel_monitor/templates":            accessTokenSessionRule,
 	"POST /api/channel_monitor/templates":           accessTokenSessionRule,
 	"PUT /api/channel_monitor/templates":            accessTokenSessionRule,

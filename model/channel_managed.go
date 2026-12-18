@@ -190,48 +190,52 @@ func ApplyManualChannelManagedOverrides(channelIds []int, enabled *bool, priorit
 		return nil
 	}
 
-	now := common.GetTimestamp()
 	return DB.Transaction(func(tx *gorm.DB) error {
-		abilityUpdates := make(map[string]interface{}, 2)
-		managedUpdates := map[string]interface{}{
-			"updated_time": now,
-		}
-		if enabled != nil {
-			abilityUpdates["enabled"] = *enabled
-			managedUpdates["confirm_count"] = 0
-			// Treat the manual action as the new evidence baseline so a stale
-			// probe from before the click cannot immediately undo it. Fresh
-			// scheduled probes may take ownership again normally.
-			managedUpdates["last_confirm_probe_at"] = now
-			if *enabled {
-				managedUpdates["ban_state"] = ManagedBanStateActive
-				managedUpdates["last_recover_at"] = now
-			} else {
-				managedUpdates["ban_state"] = ManagedBanStateBanned
-				managedUpdates["last_ban_at"] = now
-			}
-		}
-		if priority != nil {
-			abilityUpdates["priority"] = *priority
-			// Release the old speed-tier decision. Until the next policy sweep,
-			// selection falls back to the channel's newly selected priority.
-			managedUpdates["priority_managed"] = false
-			managedUpdates["original_priority"] = *priority
-			managedUpdates["managed_priority"] = *priority
-		}
-
-		if err := tx.Model(&Ability{}).
-			Where("channel_id IN ?", uniqueIds).
-			Updates(abilityUpdates).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&ChannelManagedState{}).
-			Where("channel_id IN ?", uniqueIds).
-			Updates(managedUpdates).Error; err != nil {
-			return err
-		}
-		return seedManualManagedStates(tx, uniqueIds, enabled, priority, now)
+		return applyManualChannelManagedOverrides(tx, uniqueIds, enabled, priority)
 	})
+}
+
+func applyManualChannelManagedOverrides(tx *gorm.DB, uniqueIds []int, enabled *bool, priority *int64) error {
+	now := common.GetTimestamp()
+	abilityUpdates := make(map[string]any, 2)
+	managedUpdates := map[string]any{
+		"updated_time": now,
+	}
+	if enabled != nil {
+		abilityUpdates["enabled"] = *enabled
+		managedUpdates["confirm_count"] = 0
+		// Treat the manual action as the new evidence baseline so a stale
+		// probe from before the click cannot immediately undo it. Fresh
+		// scheduled probes may take ownership again normally.
+		managedUpdates["last_confirm_probe_at"] = now
+		if *enabled {
+			managedUpdates["ban_state"] = ManagedBanStateActive
+			managedUpdates["last_recover_at"] = now
+		} else {
+			managedUpdates["ban_state"] = ManagedBanStateBanned
+			managedUpdates["last_ban_at"] = now
+		}
+	}
+	if priority != nil {
+		abilityUpdates["priority"] = *priority
+		// Release the old speed-tier decision. Until the next policy sweep,
+		// selection falls back to the channel's newly selected priority.
+		managedUpdates["priority_managed"] = false
+		managedUpdates["original_priority"] = *priority
+		managedUpdates["managed_priority"] = *priority
+	}
+
+	if err := tx.Model(&Ability{}).
+		Where("channel_id IN ?", uniqueIds).
+		Updates(abilityUpdates).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&ChannelManagedState{}).
+		Where("channel_id IN ?", uniqueIds).
+		Updates(managedUpdates).Error; err != nil {
+		return err
+	}
+	return seedManualManagedStates(tx, uniqueIds, enabled, priority, now)
 }
 
 // seedManualManagedStates records a manual enable/disable for the (channel, model)

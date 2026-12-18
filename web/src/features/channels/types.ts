@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type { ChannelPolicy } from '@/features/channel-monitor/channel-policy'
+
 // ============================================================================
 // Channel Schema & Types
 // ============================================================================
@@ -259,6 +261,7 @@ export interface ChannelMonitorConfig {
   channelId: number
   enabled: boolean
   managed: boolean
+  managedPolicy?: ChannelPolicy
   monitorMode: ChannelMonitorMode
   intervalSeconds: number
   jitterSeconds: number

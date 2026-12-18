@@ -55,6 +55,7 @@ var auditContentTemplates = map[string]string{
 	"channel.create":             "Created channel ${name} (type ${type}, count ${count})",
 	"channel.update":             "Updated channel ${name} (ID: ${id})",
 	"channel.delete":             "Deleted channel ${name} (ID: ${id})",
+	"channel.edit_batch":         "Batch updated ${count} channels",
 	"channel.delete_batch":       "Batch deleted ${count} channels",
 	"channel.delete_disabled":    "Deleted all disabled channels (${count})",
 	"channel.key_view":           "Viewed channel key ${name} (ID: ${id})",

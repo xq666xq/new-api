@@ -28,34 +28,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestBuildCurfewDingTalkCardStart verifies the curfew-start (晚安) card carries
-// the good-night title and body and, deliberately, no recommendation section —
-// the list is only useful when monitoring resumes.
 func TestBuildCurfewDingTalkCardStart(t *testing.T) {
 	title, markdown := buildCurfewDingTalkCard(model.CurfewPhaseActive)
 	assert.Contains(t, title, "晚安")
 	assert.Contains(t, markdown, "夜间宵禁模式已开启")
 	assert.Contains(t, markdown, "监控已暂停")
-	assert.NotContains(t, markdown, "推荐使用模型", "start card must not carry the recommendation list")
+	assert.NotContains(t, markdown, "推荐使用模型")
 }
 
-// TestBuildCurfewDingTalkCardEndEmptyRecommendation verifies the curfew-end (早安)
-// card renders the good-morning body plus the recommendation title, and — with no
-// positive-weight recommendation configured — shows the friendly empty-state
-// placeholder instead of dropping the section entirely.
-func TestBuildCurfewDingTalkCardEndEmptyRecommendation(t *testing.T) {
-	// buildRecommendationList reads channel abilities/recommendations; an isolated
-	// DB with the recommendation table present but no positive-weight rows yields an
-	// empty list, exercising the placeholder branch (a DB error would instead omit
-	// the section, so the table must exist for this to test the intended path).
-	db := newBanStageTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.ChannelRecommendation{}))
-
+func TestBuildCurfewDingTalkCardEnd(t *testing.T) {
 	title, markdown := buildCurfewDingTalkCard(model.CurfewPhaseInactive)
 	assert.Contains(t, title, "早安")
 	assert.Contains(t, markdown, "模型监控已开启")
-	assert.Contains(t, markdown, "推荐使用模型", "end card must always show the recommendation title")
-	assert.Contains(t, markdown, "暂无可用模型，请等待恢复喵！", "empty list must show the placeholder")
+	assert.NotContains(t, markdown, "推荐使用模型")
+	assert.NotContains(t, markdown, "暂无可用模型")
 }
 
 // TestChannelCurfewPhasePersistenceRoundTrip verifies the phase read/write helpers:

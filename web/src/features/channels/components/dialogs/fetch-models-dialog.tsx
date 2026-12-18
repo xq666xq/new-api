@@ -32,7 +32,7 @@ import {
   normalizeModelName,
   parseModelsString,
 } from '../../lib'
-import { useChannels } from '../channels-provider'
+import type { Channel } from '../../types'
 import { UpstreamModelSelection } from '../upstream-model-selection'
 
 function normalizeModelNameList(models: readonly string[]): string[] {
@@ -44,6 +44,7 @@ type FetchModelsDialogBaseProps = {
   onOpenChange: (open: boolean) => void
   redirectModels?: string[]
   redirectSourceModels?: string[]
+  channel?: Pick<Channel, 'id' | 'name' | 'models'> | null
   customFetcher?: () => Promise<string[]>
   channelName?: string | null
 }
@@ -66,13 +67,14 @@ export function FetchModelsDialog({
   onModelsSelected,
   redirectModels = [],
   redirectSourceModels = [],
+  channel,
   customFetcher,
   existingModelsOverride,
   channelName,
 }: FetchModelsDialogProps) {
   const { t } = useTranslation()
-  const { currentRow } = useChannels()
-  const activeChannel = customFetcher ? null : currentRow
+  const activeChannel = customFetcher ? null : channel
+  const actionLabel = onModelsSelected ? t('Apply') : t('Save Models')
   const queryClient = useQueryClient()
   const [isFetching, setIsFetching] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
@@ -251,7 +253,7 @@ export function FetchModelsDialog({
             </Button>
             <Button onClick={handleSave} disabled={isSaving}>
               {isSaving && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
-              {isSaving ? t('Saving...') : t('Save Models')}
+              {isSaving ? t('Saving...') : actionLabel}
             </Button>
           </>
         ) : null

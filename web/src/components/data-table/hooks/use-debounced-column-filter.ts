@@ -39,7 +39,7 @@ export function useDebouncedColumnFilter({
       | string
       | undefined) ?? ''
   const [inputValue, setInputValue] = React.useState(value)
-  const [pendingValue, setPendingValue] = React.useState(value)
+  const [pendingValue, setPendingValue] = React.useState<string | null>(null)
   const isComposingRef = React.useRef(false)
   const debouncedValue = useDebounce(pendingValue, delay)
   const onColumnFiltersChangeRef = React.useRef(onColumnFiltersChange)
@@ -52,11 +52,18 @@ export function useDebouncedColumnFilter({
       setInputValue(value)
     }
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPendingValue(value)
+    setPendingValue(null)
   }, [value])
 
   React.useEffect(() => {
-    if (debouncedValue === value) return
+    // Only commit the latest local edit. Reset and URL changes discard pending edits.
+    if (
+      debouncedValue === null ||
+      debouncedValue !== pendingValue ||
+      debouncedValue === value
+    ) {
+      return
+    }
 
     onColumnFiltersChangeRef.current((previous) => {
       const filters = previous.filter((filter) => filter.id !== columnId)
@@ -64,7 +71,7 @@ export function useDebouncedColumnFilter({
         ? [...filters, { id: columnId, value: debouncedValue }]
         : filters
     })
-  }, [columnId, debouncedValue, value])
+  }, [columnId, debouncedValue, pendingValue, value])
 
   const updateInputValue = React.useCallback((nextValue: string) => {
     setInputValue(nextValue)
@@ -98,7 +105,7 @@ export function useDebouncedColumnFilter({
   const resetInput = React.useCallback(() => {
     isComposingRef.current = false
     setInputValue('')
-    setPendingValue('')
+    setPendingValue(null)
   }, [])
 
   return {

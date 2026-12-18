@@ -20,9 +20,13 @@ For commercial licensing, please contact support@quantumnous.com
 package controller
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -57,7 +61,72 @@ func tierMeans(tiers [][]speedSample) [][]float64 {
 	return out
 }
 
+func TestManagedPolicyPerChannel(t *testing.T) {
+	db := newBanStageTestDB(t)
+	global := operation_setting.GetManagedPolicySetting()
+	before := *global
+	t.Cleanup(func() { *global = before })
+	global.BanEnabled, global.SpeedEnabled, global.ErrorTriggerProbeEnabled, global.DingTalkEnabled = false, false, false, false
+	global.ConfirmCount = 5
+	for i, count := range []int{1, 2, 0} {
+		id := i + 101
+		require.NoError(t, db.Create(&model.Channel{Id: id, Name: "hosted", Models: "m,other", Status: common.ChannelStatusEnabled}).Error)
+		require.NoError(t, db.Create(&model.Ability{ChannelId: id, Group: "default", Model: "m", Enabled: true}).Error)
+		cfg := model.ChannelMonitorConfig{ChannelId: id, Managed: true, IntervalSeconds: 600}
+		require.NoError(t, cfg.SetMonitoredModels([]string{"m"}))
+		if count > 0 {
+			cfg.ManagedPolicy = &model.ChannelPolicy{
+				Ban:        &model.ChannelBanPolicy{Enabled: true, ConfirmCount: &count, IntervalSeconds: new(45)},
+				ErrorProbe: &model.ChannelErrorProbePolicy{Enabled: true, Threshold: new(2)},
+			}
+		}
+		require.NoError(t, model.UpsertChannelMonitorConfig(&cfg))
+		require.NoError(t, db.Create(&model.ChannelMonitorResult{ChannelId: id, ModelName: "m", Success: false, CheckedAt: 1000}).Error)
+	}
+	runChannelManagedPolicy()
+	var abilities []model.Ability
+	require.NoError(t, db.Order("channel_id").Find(&abilities).Error)
+	require.Len(t, abilities, 3)
+	assert.False(t, abilities[0].Enabled)
+	assert.True(t, abilities[1].Enabled)
+	assert.True(t, abilities[2].Enabled)
+	assert.False(t, global.BanEnabled)
+	assert.Equal(t, 5, global.ConfirmCount)
+	cfg, err := model.GetChannelMonitorConfig(102)
+	require.NoError(t, err)
+	states, err := model.GetChannelManagedStatesByChannel(102)
+	require.NoError(t, err)
+	policy := cfg.EffectiveManagedPolicy()
+	assert.EqualValues(t, 1045, nextChannelMonitorCheckAt(cfg, 1000, &policy, states))
+	fault := types.NewError(errors.New("channel failed"), types.ErrorCodeChannelNoAvailableKey)
+	assert.False(t, service.TryDeferChannelDisableToProbe(103, "m", fault))
+	assert.True(t, service.TryDeferChannelDisableToProbe(102, "m", fault))
+	service.ResetChannelModelErrorProbeIfEnabled(102, "m")
+	assert.True(t, service.TryDeferChannelDisableToProbe(102, "m", fault))
+	assert.False(t, model.HasPendingManagedErrorProbeConfigs())
+	assert.True(t, service.TryDeferChannelDisableToProbe(102, "m", fault))
+	assert.True(t, model.HasPendingManagedErrorProbeConfigs())
+}
+
+func TestManagedRobotBatchesIsolateDestinations(t *testing.T) {
+	var events []managedFlipEvent
+	for i, url := range []string{"https://one.invalid", "https://two.invalid", "https://one.invalid", "https://two.invalid"} {
+		policy := &operation_setting.ManagedPolicySetting{DingTalkEnabled: i != 3, DingTalkWebhookURL: url}
+		events = append(events, managedFlipEvent{pair: managedModelPair{channelID: i + 1, policy: policy}, action: "banned"})
+	}
+	groups := managedRobotBatches(events)
+	require.Len(t, groups, 2)
+	assert.Equal(t, []managedFlipEvent{events[0], events[2]}, groups[managedRobot{webhook: "https://one.invalid"}])
+	assert.Equal(t, []managedFlipEvent{events[1]}, groups[managedRobot{webhook: "https://two.invalid"}])
+}
+
 func TestClusterSpeedTiers(t *testing.T) {
+	t.Run("joining channel uses own gap including zero", func(t *testing.T) {
+		samples := mkSamples(100, 110, 111)
+		samples[1].pair.policy = &operation_setting.ManagedPolicySetting{TierDiffPercent: 15}
+		samples[2].pair.policy = &operation_setting.ManagedPolicySetting{TierDiffPercent: 0}
+		assert.Equal(t, [][]float64{{100, 110}, {111}}, tierMeans(clusterSpeedTiers(samples, 30)))
+	})
 	t.Run("all within gap collapse into one tier", func(t *testing.T) {
 		// 100, 110, 125 are each within 30% of the tier anchor (100 -> threshold
 		// 130), so they must share a single tier and keep weight balancing.

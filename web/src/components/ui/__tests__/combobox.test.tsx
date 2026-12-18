@@ -83,6 +83,67 @@ describe('searchable single selection', () => {
     }
   )
 
+  it('anchors custom suggestions to a translated dialog when the input scrolls', async () => {
+    const change = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <div
+        role='dialog'
+        style={{
+          position: 'fixed',
+          transform: 'translate(-50%, -50%)',
+          overflow: 'auto',
+        }}
+      >
+        <Combobox
+          aria-label='Model'
+          allowCustomValue
+          options={options}
+          onValueChange={change}
+          popupClassName='model-suggestions'
+        />
+      </div>
+    )
+    const dialog = screen.getByRole('dialog')
+    const input = screen.getByRole('combobox', { name: 'Model' })
+    vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(100, 60, 600, 400)
+    )
+    const field = vi
+      .spyOn(input, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(150, 140, 200, 32))
+    Object.defineProperties(dialog, {
+      clientWidth: { value: 600 },
+      clientHeight: { value: 400 },
+    })
+    const width = vi
+      .spyOn(document.documentElement, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const height = vi
+      .spyOn(document.documentElement, 'clientHeight', 'get')
+      .mockReturnValue(600)
+    try {
+      await user.click(input)
+      const popup = dialog.querySelector('.model-suggestions')
+      await waitFor(() =>
+        expect(popup).toHaveStyle({
+          left: '50px',
+          top: '116px',
+          width: '200px',
+        })
+      )
+      field.mockReturnValue(new DOMRect(150, 120, 200, 32))
+      dialog.dispatchEvent(new Event('scroll'))
+      await waitFor(() => expect(popup).toHaveStyle({ top: '96px' }))
+      await user.click(screen.getByRole('option', { name: 'Google' }))
+      expect(change).toHaveBeenCalledWith('gemini')
+      expect(input).toHaveAttribute('aria-expanded', 'false')
+    } finally {
+      width.mockRestore()
+      height.mockRestore()
+    }
+  })
+
   it('keeps options closed on Tab focus and opens them with the arrow key', async () => {
     render(<Fixture />)
     const user = userEvent.setup()

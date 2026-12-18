@@ -87,13 +87,12 @@ afterEach(() => {
 
 async function renderChannelsPage(searchGate: () => Promise<void>) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/channel/search') {
-      await searchGate()
+    if (url === '/api/channel/search' || url === '/api/channel/') {
+      const searching = url === '/api/channel/search'
+      if (searching) await searchGate()
+      const items = [channel(searching ? 'prod' : 'staging')]
       return {
-        data: {
-          success: true,
-          data: { items: [channel('prod')], total: 1, type_counts: {} },
-        },
+        data: { success: true, data: { items, total: 1, type_counts: {} } },
       }
     }
     return { data: { success: true, data: ['vip'] } }
@@ -128,12 +127,12 @@ async function renderChannelsPage(searchGate: () => Promise<void>) {
     </I18nextProvider>
   )
   expect((await screen.findAllByText('prod')).length).toBeGreaterThan(0)
-  return get
+  return { get, router }
 }
 
 it('refetches the channel list with the current filters and marks Refresh busy while it runs', async () => {
   let gate = Promise.resolve()
-  const get = await renderChannelsPage(() => gate)
+  const { get } = await renderChannelsPage(() => gate)
   const searchCalls = () =>
     get.mock.calls.filter(([url]) => url === '/api/channel/search')
   const refresh = screen.getByRole('button', { name: 'Refresh' })
@@ -152,4 +151,28 @@ it('refetches the channel list with the current filters and marks Refresh busy w
   expect(refresh).toHaveAttribute('aria-busy', 'true')
   release()
   await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'false'))
+})
+
+it('clears the model and other search filters and restores the channel list on Reset', async () => {
+  const { router } = await renderChannelsPage(() => Promise.resolve())
+  const model = screen.getByPlaceholderText('Filter by model...')
+  expect(model).toHaveValue('gpt-4o')
+
+  const user = userEvent.setup()
+  await user.clear(model)
+  await user.type(model, 'gpt-5')
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({ model: 'gpt-5' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Reset' }))
+
+  expect(model).toHaveValue('')
+  expect(
+    screen.getByPlaceholderText('Filter by name, ID, or key...')
+  ).toHaveValue('')
+  expect((await screen.findAllByText('staging')).length).toBeGreaterThan(0)
+  expect(router.state.location.searchStr).toBe('')
+  expect(
+    screen.queryByRole('button', { name: 'Reset' })
+  ).not.toBeInTheDocument()
 })

@@ -73,8 +73,12 @@ func EnableChannel(channelId int, usingKey string, channelName string) {
 // webhook, run in a goroutine so a slow endpoint never stalls the disable path,
 // and all errors are swallowed into the log.
 func notifyChannelStatusDingTalk(channelId int, channelName string, disabled bool, reason string) {
-	setting := operation_setting.GetManagedPolicySetting()
-	if setting == nil || !setting.DingTalkEnabled || strings.TrimSpace(setting.DingTalkWebhookURL) == "" {
+	cfg, err := model.GetChannelMonitorConfig(channelId)
+	if err != nil {
+		return
+	}
+	setting := cfg.EffectiveManagedPolicy()
+	if !setting.DingTalkEnabled || strings.TrimSpace(setting.DingTalkWebhookURL) == "" {
 		return
 	}
 	title, markdown := buildChannelStatusDingTalkCard(channelId, channelName, disabled, reason)
@@ -82,7 +86,7 @@ func notifyChannelStatusDingTalk(channelId int, channelName string, disabled boo
 	secret := setting.DingTalkSecret
 	go func() {
 		if err := SendDingTalkActionCard(webhook, secret, title, markdown, ""); err != nil {
-			common.SysError(fmt.Sprintf("channel status: dingtalk notify failed channel=%d disabled=%v: %v", channelId, disabled, err))
+			common.SysError(fmt.Sprintf("channel status: dingtalk notify failed channel=%d disabled=%v", channelId, disabled))
 		}
 	}()
 }

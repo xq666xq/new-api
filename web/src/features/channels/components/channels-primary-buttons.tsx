@@ -111,7 +111,6 @@ export function ChannelsPrimaryButtons() {
     <>
       <div className='flex flex-wrap items-center gap-2'>
         <NodeSyncIndicator topics={['channels']} />
-        <div ref={setPriorityActionContainer} className='empty:hidden' />
         {/* Desktop: Toggle switches visible */}
         <div className='bg-muted/40 hidden h-8 shrink-0 items-center gap-2.5 rounded-lg border px-2.5 sm:flex'>
           <div className='text-muted-foreground has-data-checked:text-foreground flex items-center gap-2'>
@@ -146,6 +145,7 @@ export function ChannelsPrimaryButtons() {
             />
           </div>
         </div>
+        <div ref={setPriorityActionContainer} className='empty:hidden' />
 
         <ChannelSortControl
           field={(sorting[0]?.id ?? 'priority') as ChannelSortBy}

@@ -8,7 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
+
 	"github.com/bytedance/gopkg/util/gopool"
 )
 
@@ -39,6 +39,7 @@ var (
 type channelErrorProbeEntry struct {
 	count   int
 	firstAt time.Time
+	window  time.Duration
 }
 
 func channelErrorProbeKey(channelId int, modelName string) string {
@@ -53,13 +54,9 @@ func startChannelErrorProbeCleanup() {
 		for {
 			time.Sleep(time.Hour)
 			now := time.Now()
-			windowSeconds := operation_setting.GetManagedPolicySetting().ErrorProbeWindowSeconds
-			// Use a generous multiple of the window as the staleness cutoff so an
-			// entry mid-streak is never evicted out from under an active counter.
-			cutoff := time.Duration(windowSeconds) * time.Second * 4
 			channelErrorProbeStore.Range(func(key, value any) bool {
 				if entry, ok := value.(channelErrorProbeEntry); ok {
-					if now.Sub(entry.firstAt) >= cutoff {
+					if now.Sub(entry.firstAt) >= entry.window {
 						channelErrorProbeStore.Delete(key)
 					}
 				}
@@ -69,32 +66,14 @@ func startChannelErrorProbeCleanup() {
 	})
 }
 
-// BumpChannelModelErrorProbe records one normal-forwarding error for the given
-// (channel, model) pair and reports whether a monitor probe should now be
-// triggered. It returns true exactly on the error that reaches the configured
-// threshold within the window, and resets the counter at that moment so the next
-// probe requires a fresh streak. A stale streak (first error older than the
-// window) restarts with this error as the new first.
-func BumpChannelModelErrorProbe(channelId int, modelName string) bool {
-	channelErrorProbeCleanup.Do(startChannelErrorProbeCleanup)
-
-	setting := operation_setting.GetManagedPolicySetting()
-	threshold := setting.ErrorProbeThreshold
-	window := time.Duration(setting.ErrorProbeWindowSeconds) * time.Second
-	return bumpChannelModelErrorProbeAt(channelId, modelName, threshold, window, time.Now())
-}
-
-// bumpChannelModelErrorProbeAt is the pure core of BumpChannelModelErrorProbe
-// with the threshold, window, and clock injected so the streak/window/threshold
-// invariants can be tested deterministically without sleeps or mutating global
-// settings.
+// Count consecutive faults within this channel's effective error window.
 func bumpChannelModelErrorProbeAt(channelId int, modelName string, threshold int, window time.Duration, now time.Time) bool {
 	key := channelErrorProbeKey(channelId, modelName)
 
-	entry := channelErrorProbeEntry{count: 0, firstAt: now}
+	entry := channelErrorProbeEntry{count: 0, firstAt: now, window: window}
 	if value, ok := channelErrorProbeStore.Load(key); ok {
 		if prev, ok := value.(channelErrorProbeEntry); ok {
-			if now.Sub(prev.firstAt) < window {
+			if prev.window == window && now.Sub(prev.firstAt) < window {
 				entry = prev
 			}
 			// else: streak expired, keep the fresh entry started at `now`.
@@ -118,15 +97,10 @@ func ResetChannelModelErrorProbe(channelId int, modelName string) {
 	channelErrorProbeStore.Delete(channelErrorProbeKey(channelId, modelName))
 }
 
-// ResetChannelModelErrorProbeIfEnabled is the success-path entry point. It is a
-// no-op when the feature is off (or the model is unknown) so the hot,
-// high-volume success path pays nothing — no map lookup, no delete — unless
-// error-triggered probing is actually enabled.
+// A channel can opt in even when the global default is off. Clear a possible
+// streak on success without querying the database on the forwarding hot path.
 func ResetChannelModelErrorProbeIfEnabled(channelId int, modelName string) {
 	if modelName == "" {
-		return
-	}
-	if !operation_setting.GetManagedPolicySetting().ErrorTriggerProbeEnabled {
 		return
 	}
 	ResetChannelModelErrorProbe(channelId, modelName)
@@ -170,9 +144,6 @@ func managedErrorProbeCoversModel(config *model.ChannelMonitorConfig, modelName 
 // is off, the error is not a real fault, the model name is unknown, or the
 // channel is not a managed + configured-model pair.
 func TryDeferChannelDisableToProbe(channelId int, modelName string, err *types.NewAPIError) bool {
-	if !operation_setting.GetManagedPolicySetting().ErrorTriggerProbeEnabled {
-		return false
-	}
 	if modelName == "" {
 		return false
 	}
@@ -188,7 +159,13 @@ func TryDeferChannelDisableToProbe(channelId int, modelName string, err *types.N
 		return false
 	}
 
-	if BumpChannelModelErrorProbe(channelId, modelName) {
+	setting := config.EffectiveManagedPolicy()
+	if !setting.ErrorTriggerProbeEnabled {
+		return false
+	}
+	channelErrorProbeCleanup.Do(startChannelErrorProbeCleanup)
+	window := time.Duration(setting.ErrorProbeWindowSeconds) * time.Second
+	if bumpChannelModelErrorProbeAt(channelId, modelName, setting.ErrorProbeThreshold, window, time.Now()) {
 		if _, err := model.AdvanceManagedErrorProbeDue(channelId, modelName); err != nil {
 			common.SysError(fmt.Sprintf("error-triggered probe: advance probe for channel %d failed: %v", channelId, err))
 		} else {

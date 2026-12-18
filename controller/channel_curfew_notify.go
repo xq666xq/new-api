@@ -31,8 +31,8 @@ import (
 )
 
 // channelCurfewNotifyHandler pushes a single DingTalk card at each curfew
-// boundary: 晚安 when the quiet window opens and 早安 (plus the recommendation
-// list) when it closes. It exists as a separate scheduled task rather than living
+// boundary: 晚安 when the quiet window opens and 早安 when it closes.
+// It runs as a separate scheduled task rather than living
 // inside the monitor sweep because the sweep is entirely skipped during curfew —
 // so nothing inside it could ever observe the "curfew ended" edge. Keying off a
 // persisted phase (see model.GetChannelCurfewPhase) lets this fire exactly once
@@ -42,12 +42,8 @@ type channelCurfewNotifyHandler struct{}
 func (channelCurfewNotifyHandler) Type() string { return model.SystemTaskTypeCurfewNotify }
 
 // currentCurfewPhase folds the two master switches and the clock into a single
-// phase. "active" (the quiet window) requires monitoring enabled AND curfew
-// enabled AND the current local time inside the window; anything else is
-// "inactive". Tying the phase to both switches keeps the card text truthful in
-// the normal operating mode (monitoring on, curfew on): 晚安 means probing really
-// paused, 早安 means it really resumed. Toggling a switch mid-window is a rare
-// admin action; the phase simply self-heals on the next observation.
+// phase. Only the global window drives these cards. Channel overrides can
+// pause or resume their own periodic probes at different times.
 func currentCurfewPhase() string {
 	if operation_setting.IsChannelMonitorEnabled() && operation_setting.IsChannelMonitorCurfewActive(time.Now()) {
 		return model.CurfewPhaseActive
@@ -124,24 +120,11 @@ func notifyCurfewBoundaryDingTalk(newPhase string) {
 }
 
 // buildCurfewDingTalkCard composes the title/markdown for a curfew boundary card.
-// The curfew-start (晚安) card is a short good-night note; the curfew-end (早安)
-// card additionally carries the recommendation list so operators wake up to the
-// currently recommended models. The empty-list case still renders the section
-// title with a friendly "暂无可用模型" fallback (handled in appendRecommendationSection).
 func buildCurfewDingTalkCard(newPhase string) (string, string) {
 	if newPhase == model.CurfewPhaseActive {
-		title := "🌙 晚安，小灵要休息啦！"
-		var b strings.Builder
-		b.WriteString("## 🌙 晚安，小灵要休息啦！\n\n")
-		b.WriteString("夜间宵禁模式已开启，小灵要去睡觉啦 💤\n\n")
-		b.WriteString("监控已暂停，你也早点休息哦！\n")
-		return title, b.String()
+		const title = "🌙 晚安，小灵要休息啦！"
+		return title, "## " + title + "\n\n夜间宵禁模式已开启，小灵要去睡觉啦 💤\n\n继承全局宵禁的渠道定时监控已暂停，你也早点休息哦！\n"
 	}
-	title := "☀️ 早安，小灵已上线！"
-	var b strings.Builder
-	b.WriteString("## ☀️ 早安，小灵已上线！\n\n")
-	b.WriteString("早安，又是元气满满的一天 ☀️\n\n")
-	b.WriteString("模型监控已开启，请尽情创作喵！🐾\n")
-	appendRecommendationSection(&b)
-	return title, b.String()
+	const title = "☀️ 早安，小灵已上线！"
+	return title, "## " + title + "\n\n早安，又是元气满满的一天 ☀️\n\n继承全局宵禁的渠道模型监控已开启，请尽情创作喵！🐾\n"
 }

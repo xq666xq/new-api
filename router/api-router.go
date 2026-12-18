@@ -424,8 +424,6 @@ func SetApiRouter(router *gin.Engine) {
 			channelMonitorRoute.DELETE("/questions/:id", controller.DeleteMonitorQuestion)
 			channelMonitorRoute.GET("/policy", controller.GetManagedPolicySetting)
 			channelMonitorRoute.PUT("/policy", controller.UpdateManagedPolicySetting)
-			channelMonitorRoute.GET("/recommendations", controller.GetChannelRecommendations)
-			channelMonitorRoute.POST("/recommendations", controller.SaveChannelRecommendations)
 			channelMonitorRoute.GET("/templates", controller.GetMonitorTemplates)
 			channelMonitorRoute.POST("/templates", controller.CreateMonitorTemplate)
 			channelMonitorRoute.PUT("/templates", controller.UpdateMonitorTemplate)
